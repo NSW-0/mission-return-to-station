@@ -12,6 +12,13 @@ function clampNumber(value, min, max, fallback) {
   return Math.min(max, Math.max(min, n));
 }
 
+/** "auto", or a port name such as COM5 or /dev/ttyACM0. Anything else means "auto". */
+function cleanPort(value) {
+  const v = typeof value === 'string' ? value.trim() : '';
+  if (!v || v.toLowerCase() === 'auto' || !/^[\w./:-]{1,64}$/.test(v)) return 'auto';
+  return v;
+}
+
 function cleanColor(value, fallback) {
   return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value) ? value : fallback;
 }
@@ -27,11 +34,12 @@ function normalize(input) {
     resultSeconds: clampNumber(src.resultSeconds, 1, 120, DEFAULTS.resultSeconds),
     pointsPerSecond: clampNumber(src.pointsPerSecond, 0, 1000, DEFAULTS.pointsPerSecond),
     pointsPerShield: clampNumber(src.pointsPerShield, 0, 10000, DEFAULTS.pointsPerShield),
-    falseStartSeconds: clampNumber(src.falseStartSeconds, 1, 30, DEFAULTS.falseStartSeconds),
     port: Math.round(clampNumber(src.port, 1, 65535, DEFAULTS.port)),
     hostOverride: typeof src.hostOverride === 'string' ? src.hostOverride.trim().slice(0, 64) : '',
     requireRefKey: src.requireRefKey === undefined ? DEFAULTS.requireRefKey : Boolean(src.requireRefKey),
     refTestButtons: src.refTestButtons === undefined ? DEFAULTS.refTestButtons : Boolean(src.refTestButtons),
+    serialPort: cleanPort(src.serialPort),
+    keyboardSimulation: src.keyboardSimulation === undefined ? DEFAULTS.keyboardSimulation : Boolean(src.keyboardSimulation),
     colors: {
       p1: cleanColor(src.colors && src.colors.p1, DEFAULTS.colors.p1),
       p2: cleanColor(src.colors && src.colors.p2, DEFAULTS.colors.p2),
@@ -42,7 +50,7 @@ function normalize(input) {
 
   const used = new Map();
   for (const p of ['p1', 'p2']) {
-    for (const action of ['hit', 'dock', 'padOn', 'padOff']) {
+    for (const action of ['hit']) {
       const given = src.keys && src.keys[p] && src.keys[p][action];
       const code = typeof given === 'string' && given.trim() ? given.trim() : DEFAULTS.keys[p][action];
       if (!CODE_RE.test(code)) throw new Error(`Key for ${p} ${action} must be a KeyboardEvent.code such as KeyQ (got "${code}")`);

@@ -6,27 +6,22 @@
   "resultSeconds": 3,
   "pointsPerSecond": 10,
   "pointsPerShield": 100,
-  "falseStartSeconds": 4,
   "port": 3000,
   "hostOverride": "",
   "requireRefKey": true,
   "refTestButtons": true,
+  "serialPort": "auto",
+  "keyboardSimulation": true,
   "colors": {
     "p1": "#4f8bff",
-    "p2": "#ff5c5c"
+    "p2": "#cb5cff"
   },
   "keys": {
     "p1": {
-      "hit": "KeyQ",
-      "dock": "KeyW",
-      "padOn": "KeyE",
-      "padOff": "KeyR"
+      "hit": "KeyQ"
     },
     "p2": {
-      "hit": "KeyU",
-      "dock": "KeyI",
-      "padOn": "KeyO",
-      "padOff": "KeyP"
+      "hit": "KeyU"
     }
   },
   "facts": [

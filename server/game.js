@@ -10,7 +10,11 @@ const { scoreFor } = require('./scoring');
  *
  * Times are milliseconds from a monotonic clock (performance.now), never Date.now.
  * Emits 'change' after every state change and 'event' for one-off moments
- * (hit, docked, failed, go, falseStart, undo, reset) that drive sounds and effects.
+ * (hit, docked, failed, go, undo, undoFinish, reset) that drive sounds and effects.
+ *
+ * There are no start or docking pads: the referees start a race with Ready and end
+ * each run with Finish on their phone. Hits come from the Uno (server/serial.js) or
+ * the keyboard simulation, both through key().
  */
 const PLAYER_IDS = [1, 2];
 const MAX_NAME = 24;
@@ -42,7 +46,6 @@ class Game extends EventEmitter {
       cooldownMs: 0,
       scoring: { perSecond: 0, perShield: 0 },
       resultUntil: null,
-      notice: null,
       result: null,
       players: {},
     };
@@ -57,7 +60,6 @@ class Game extends EventEmitter {
       id,
       name,
       ready: false,
-      onPad: false,
       active: false,
       status: 'waiting', // waiting | ready | racing | docked | shieldsDown | outOfFuel | sittingOut
       shields: cfg.shields,
@@ -132,11 +134,6 @@ class Game extends EventEmitter {
       changed = true;
     }
 
-    if (s.notice && now >= s.notice.until) {
-      s.notice = null;
-      changed = true;
-    }
-
     if (changed) this.changed();
     return changed;
   }
@@ -157,36 +154,26 @@ class Game extends EventEmitter {
 
   // ---------------------------------------------------------------- inputs
 
-  /** A key press from the Pro Micro, forwarded by the display page. */
-  key(code) {
+  /**
+   * A hit input: a "P1 HIT" line from the Uno, a key from the keyboard simulation,
+   * or a test hit. All of them arrive as the player's hit key code.
+   * @param {string} code KeyboardEvent.code from the key map
+   * @param {string} [via] what sent it, for the debug log (for example "P1 HIT")
+   */
+  key(code, via) {
     this.advance();
+    const label = via || code;
     const mapped = this.mapKey(code);
     if (!mapped) {
-      this.logKey(code, 'not mapped');
+      this.logKey(label, 'not mapped');
       this.changed();
       return 'not mapped';
     }
     const p = this.player(mapped.id);
-    let effect;
-    switch (mapped.action) {
-      case 'hit': effect = this.hit(p); break;
-      case 'dock': effect = this.dock(p); break;
-      case 'padOn': p.onPad = true; effect = 'on pad'; break;
-      case 'padOff': effect = this.padOff(p); break;
-      default: effect = 'ignored';
-    }
-    this.logKey(code, `P${p.id} ${mapped.action}: ${effect}`);
+    const effect = mapped.action === 'hit' ? this.hit(p) : 'ignored';
+    this.logKey(label, `P${p.id} ${mapped.action}: ${effect}`);
     this.changed();
     return effect;
-  }
-
-  padOff(p) {
-    p.onPad = false;
-    if (this.state.phase === 'countdown' && p.active) {
-      this.falseStart(p);
-      return 'false start';
-    }
-    return 'off pad';
   }
 
   hit(p) {
@@ -210,12 +197,6 @@ class Game extends EventEmitter {
       return 'shields down';
     }
     return 'shield lost';
-  }
-
-  dock(p) {
-    if (this.state.phase !== 'racing' || !p.active || p.status !== 'racing' || p.shields <= 0) return 'ignored';
-    this.finish(p, this.now(), false);
-    return 'docked';
   }
 
   finish(p, at, manual) {
@@ -359,36 +340,17 @@ class Game extends EventEmitter {
     s.goAt = now + cfg.countdownSeconds * 1000;
     s.result = null;
     s.resultUntil = null;
-    s.notice = null;
     s.phase = 'countdown';
     for (const id of PLAYER_IDS) {
       const old = s.players[id];
       const p = this.freshPlayer(id, old.name);
       p.nameSetAt = old.nameSetAt;
-      p.onPad = old.onPad;
       p.active = mode === 'duel' || id === soloPlayer;
       p.ready = p.active;
       p.status = p.active ? 'ready' : 'sittingOut';
       s.players[id] = p;
     }
     this.event('countdown');
-  }
-
-  falseStart(p) {
-    const s = this.state;
-    const cfg = this.getConfig();
-    s.phase = 'arming';
-    s.notice = { kind: 'falseStart', player: p.id, name: this.displayName(p), until: this.now() + cfg.falseStartSeconds * 1000 };
-    for (const id of PLAYER_IDS) {
-      const q = s.players[id];
-      q.ready = false;
-      q.active = false;
-      q.status = 'waiting';
-    }
-    s.mode = 'duel';
-    s.soloPlayer = null;
-    s.goAt = null;
-    this.event('falseStart', p.id, { name: this.displayName(p) });
   }
 
   /** Give back one shield (a false hit). Works while racing and on the result screen. */
@@ -423,8 +385,9 @@ class Game extends EventEmitter {
   }
 
   /**
-   * Referee says the loop docked but the docking pad did not register.
-   * The finish time is when the referee started pressing (now - heldMs).
+   * The referee taps Finish the moment the player reaches the end of the track.
+   * This is the only way a run is finished (there is no docking pad). The finish
+   * time is when the tap arrives, minus heldMs (the phones send 0).
    */
   manualFinish(id, heldMs) {
     this.advance();
@@ -456,7 +419,33 @@ class Game extends EventEmitter {
     return true;
   }
 
-  /** Referee hold-to-reset or laptop Backspace. Nothing from an unfinished race is saved. */
+  /**
+   * The referee tapped Finish by mistake: the player is back in the race. Works while
+   * there is fuel left, also on the result screen (the race reopens and its saved
+   * record is removed, as with undoing a false "Shields down").
+   */
+  undoFinish(id) {
+    this.advance();
+    const s = this.state;
+    const p = this.player(id);
+    if (!p || !p.active || p.status !== 'docked' || !['racing', 'result'].includes(s.phase)) return false;
+    if (this.now() >= s.goAt + s.fuelMs) return false; // no fuel left: the run would be over anyway
+    p.status = 'racing';
+    p.finishAt = null;
+    p.doneAt = null;
+    p.manualFinish = false;
+    if (s.phase === 'result') {
+      this.store.removeRace(s.raceId);
+      s.phase = 'racing';
+      s.result = null;
+      s.resultUntil = null;
+    }
+    this.event('undoFinish', p.id);
+    this.changed();
+    return true;
+  }
+
+  /** Referee Reset (also for a false start) or laptop Backspace. Nothing from an unfinished race is saved. */
   reset() {
     const wasRacing = ['countdown', 'racing'].includes(this.state.phase);
     this.toIdle({ clearNames: false });
@@ -481,7 +470,6 @@ class Game extends EventEmitter {
       const keep = !clearNames || typedDuringResult;
       const p = this.freshPlayer(id, keep ? old.name : '');
       p.nameSetAt = keep ? old.nameSetAt : null;
-      p.onPad = old.onPad;
       s.players[id] = p;
     }
     s.resultStartAt = null;
@@ -521,7 +509,6 @@ class Game extends EventEmitter {
       cooldownMs: s.cooldownMs,
       scoring: s.phase === 'idle' || s.phase === 'arming' ? this.currentScoring() : s.scoring,
       resultUntil: s.resultUntil,
-      notice: s.notice,
       result: s.result,
       players,
       keyLog: this.keyLog,

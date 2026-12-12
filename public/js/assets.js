@@ -30,6 +30,133 @@ function fit(img, max) {
   return c;
 }
 
+// ------------------------------------------------------------------ player colour
+
+// The ship art is drawn in the default colours (P1 blue, P2 red). When /admin picks another
+// colour, the coloured parts (shield bubble, canopy, engine flames) are turned to it; the
+// grey hull, dark outlines and gold laurels keep their own colours.
+const ART_COLORS = { 1: '#4F8BFF', 2: '#FF5C5C' };
+
+function hexToRgb(hex) {
+  const n = parseInt(String(hex).slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+/** r, g, b in 0..255 -> [hue 0..360, saturation 0..1, lightness 0..1, chroma 0..1]. */
+function rgbToHsl(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const c = max - min;
+  const l = (max + min) / 2;
+  if (c === 0) return [0, 0, l, 0];
+  const s = c / (1 - Math.abs(2 * l - 1));
+  let h;
+  if (max === r) h = ((g - b) / c) % 6;
+  else if (max === g) h = (b - r) / c + 2;
+  else h = (r - g) / c + 4;
+  return [(h * 60 + 360) % 360, Math.min(1, s), l, c];
+}
+
+function hslToRgb(h, s, l, out) {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const hp = (((h % 360) + 360) % 360) / 60;
+  const x = c * (1 - Math.abs((hp % 2) - 1));
+  let r = 0; let g = 0; let b = 0;
+  if (hp < 1) { r = c; g = x; } else if (hp < 2) { r = x; g = c; } else if (hp < 3) { g = c; b = x; }
+  else if (hp < 4) { g = x; b = c; } else if (hp < 5) { r = x; b = c; } else { r = c; b = x; }
+  const m = l - c / 2;
+  out[0] = Math.round((r + m) * 255);
+  out[1] = Math.round((g + m) * 255);
+  out[2] = Math.round((b + m) * 255);
+}
+
+const hueGap = (a, b) => { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
+
+/** The art's main hue and how widely its coloured pixels spread around it, from one picture. */
+function measureHue(cnv) {
+  const { data } = cnv.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, cnv.width, cnv.height);
+  let x = 0; let y = 0;
+  const hues = [];
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 128) continue;
+    const [h, , , c] = rgbToHsl(data[i], data[i + 1], data[i + 2]);
+    if (c < 0.12) continue;
+    hues.push(h, c);
+  }
+  // Centre on the strongest 20-degree bin so far-away accents (gold, fire) do not pull the mean.
+  const bins = new Array(18).fill(0);
+  for (let i = 0; i < hues.length; i += 2) bins[Math.floor(hues[i] / 20) % 18] += hues[i + 1];
+  const peak = bins.indexOf(Math.max(...bins)) * 20 + 10;
+  for (let i = 0; i < hues.length; i += 2) {
+    if (hueGap(hues[i], peak) > 40) continue;
+    const a = (hues[i] * Math.PI) / 180;
+    x += Math.cos(a) * hues[i + 1];
+    y += Math.sin(a) * hues[i + 1];
+  }
+  if (!x && !y) return null;
+  const hue = ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+  let spread = 0; let w = 0;
+  for (let i = 0; i < hues.length; i += 2) {
+    const d = hueGap(hues[i], hue);
+    if (d > 40) continue;
+    spread += d * d * hues[i + 1];
+    w += hues[i + 1];
+  }
+  return { hue, spread: Math.sqrt(spread / w) };
+}
+
+/**
+ * Turn the art's coloured pixels from the default player colour to `color`.
+ * Returns the same canvas, changed in place. Does nothing when the colour is the default.
+ */
+function recolor(cnv, art, player, color) {
+  if (!art || !/^#[0-9a-fA-F]{6}$/.test(color || '')) return cnv;
+  const [fromH, fromS] = rgbToHsl(...hexToRgb(ART_COLORS[player]));
+  const [toH, toS, , toC] = rgbToHsl(...hexToRgb(color));
+  const grey = toC < 0.08; // a grey or white choice: drain the colour instead of turning it
+  const shift = ((toH - fromH + 540) % 360) - 180;
+  const satScale = grey ? 0 : Math.min(1.4, toS / fromS);
+  if (Math.abs(shift) < 2 && Math.abs(satScale - 1) < 0.05) return cnv;
+
+  const full = Math.max(12, Math.min(32, art.spread * 2.5)); // pixels this close get the full change
+  const edge = full + 10; // then it fades out, so nearby accents are left alone
+  const g = cnv.getContext('2d', { willReadFrequently: true });
+  const img = g.getImageData(0, 0, cnv.width, cnv.height);
+  const d = img.data;
+  const rgb = [0, 0, 0];
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] === 0) continue;
+    const [h, s, l, c] = rgbToHsl(d[i], d[i + 1], d[i + 2]);
+    if (c < 0.03) continue;
+    const gap = hueGap(h, art.hue);
+    if (gap >= edge) continue;
+    const w = gap <= full ? 1 : 1 - (gap - full) / (edge - full);
+    hslToRgb(h + shift * w, Math.min(1, s * (1 + (satScale - 1) * w)), l, rgb);
+    d[i] = rgb[0]; d[i + 1] = rgb[1]; d[i + 2] = rgb[2];
+  }
+  g.putImageData(img, 0, 0);
+  return cnv;
+}
+
+/**
+ * A ship picture in the player's colour, as a data URL, for pages that show it in an <img>.
+ * `reference` is that player's shield3 picture (it has the most colour to measure).
+ */
+const tintCache = new Map();
+export async function shipPictureFor(player, file, color, reference) {
+  const key = `${file}|${color}`;
+  if (!tintCache.has(key)) {
+    tintCache.set(key, (async () => {
+      const [img, ref] = await Promise.all([loadImage(`/assets/${file}`), loadImage(`/assets/${reference}`)]);
+      if (!img) return `/assets/${file}`;
+      const art = measureHue(fit(ref || img, 256));
+      return recolor(fit(img, 640), art, player, color).toDataURL();
+    })());
+  }
+  return tintCache.get(key);
+}
+
 // ------------------------------------------------------------------ placeholders
 
 function hexPath(g, cx, cy, r) {
@@ -290,11 +417,14 @@ export async function loadAssets(files, colors) {
 
   const ships = { 1: {}, 2: {} };
   for (const p of [1, 2]) {
-    const sat = img[`satellite_p${p}.png`] ? fit(img[`satellite_p${p}.png`], 640) : null;
+    const color = colors[`p${p}`];
+    const ref = img[`ship/p${p}_shield3.png`] || img[`satellite_p${p}.png`];
+    const art = ref ? measureHue(fit(ref, 256)) : null;
+    const sat = img[`satellite_p${p}.png`] ? recolor(fit(img[`satellite_p${p}.png`], 640), art, p, color) : null;
     for (const s of SHIP_STATES) {
       const own = img[`ship/p${p}_${s}.png`];
-      // Order: ship state art -> satellite_pN.png -> drawn placeholder.
-      ships[p][s] = own ? fit(own, 640) : sat || placeholderShip(p, s, colors[`p${p}`]);
+      // Order: ship state art -> satellite_pN.png -> drawn placeholder (already drawn in the colour).
+      ships[p][s] = own ? recolor(fit(own, 640), art, p, color) : sat || placeholderShip(p, s, color);
     }
   }
 

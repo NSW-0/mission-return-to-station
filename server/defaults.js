@@ -9,7 +9,6 @@ module.exports = {
   // Score for a docked run = seconds of fuel left × pointsPerSecond + shields left × pointsPerShield
   pointsPerSecond: 10,
   pointsPerShield: 100,
-  falseStartSeconds: 4, // how long "False start: <name>" stays on screen
   port: 3000,
   // Leave empty to detect the laptop's Wi-Fi address automatically.
   // Set an address (for example "192.168.137.1" for a Windows hotspot) to force it.
@@ -19,14 +18,20 @@ module.exports = {
   // A "Test hit" button on the referee phones, for trying the game without the boards.
   // Turn it off on event day so nobody taps it by accident.
   refTestButtons: true,
+  // The Arduino Uno's serial port: "auto" finds it (Arduino or CH340 clone), or a
+  // name such as "COM5" to force one. Also chosen on /admin.
+  serialPort: 'auto',
+  // Q = Player 1 hit and U = Player 2 hit on the display page, for testing without the Uno.
+  keyboardSimulation: true,
   colors: {
     p1: '#4F8BFF', // signal blue: mid lightness
     p2: '#FF5C5C', // signal red: warm against P1's cool blue, so the halves differ for colour-blind viewers too
   },
-  // KeyboardEvent.code values sent by the Arduino Pro Micro. Must match the firmware.
+  // Keyboard simulation keys (KeyboardEvent.code, so the keyboard layout does not matter).
+  // The Uno's "P1 HIT" and "P2 HIT" lines go through these same hit inputs.
   keys: {
-    p1: { hit: 'KeyQ', dock: 'KeyW', padOn: 'KeyE', padOff: 'KeyR' },
-    p2: { hit: 'KeyU', dock: 'KeyI', padOn: 'KeyO', padOff: 'KeyP' },
+    p1: { hit: 'KeyQ' },
+    p2: { hit: 'KeyU' },
   },
   // Only facts with a source.
   facts: [

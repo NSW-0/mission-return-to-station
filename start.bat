@@ -7,8 +7,13 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-if not exist node_modules (
-  echo First start: installing packages. This needs internet once.
+rem Install on the first start, and again if a newer version added a package
+rem (serialport reads the Arduino Uno).
+set NEED_INSTALL=
+if not exist node_modules set NEED_INSTALL=1
+if not exist node_modules\serialport set NEED_INSTALL=1
+if defined NEED_INSTALL (
+  echo Installing packages. This needs internet once.
   call npm install --omit=dev
   if errorlevel 1 (
     echo Install failed. Check the internet connection and try again.

@@ -57,3 +57,8 @@ button.ghost { background: transparent; }
 table.data { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
 table.data th, table.data td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--night-3); }
 table.data th { color: var(--dim); font-weight: 500; }
+
+/* Arduino Uno status */
+.board-line { margin: 0 0 8px; font-weight: 700; color: #FF4D6A; }
+.board-line[data-status="connected"] { color: #7DFFB2; }
+.board-line[data-status="searching"] { color: #A3ACD6; }

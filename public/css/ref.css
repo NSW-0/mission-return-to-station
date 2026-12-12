@@ -111,6 +111,20 @@ main { padding: 16px; display: grid; gap: 16px; max-width: 520px; margin: 0 auto
 .btn.test { border-style: dashed; border-color: rgba(255, 77, 106, 0.7); }
 .btn[hidden] { display: none; }
 .btn.danger { border-color: rgba(255, 77, 106, 0.6); color: #ffd5dc; }
+.btn.finish { border-color: var(--dock); color: var(--dock); min-height: 84px; font-size: 24px; }
+
+/* The Arduino Uno dropped out during the race. The race keeps running. */
+.board-warn {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(60, 8, 22, 0.94);
+  border: 2px solid var(--alarm);
+  color: #ffd5dc;
+  font-size: 15px;
+}
+.board-warn[hidden] { display: none; }
+.board-warn b { display: block; font-size: 19px; color: var(--alarm); margin-bottom: 2px; }
 
 
 #denied {

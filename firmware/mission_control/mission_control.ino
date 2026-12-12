@@ -1,149 +1,137 @@
 /*
   Mission: Return to Station: buzz wire controller
-  Board: Arduino Pro Micro (ATmega32U4), acting as a USB keyboard.
+  Board: Arduino Uno (R3 or R4, or a clone with a CH340 USB chip).
 
-  Every contact on the two boards becomes ONE key press. The game reads
-  KeyboardEvent.code (the physical key), so this works even when the laptop
-  uses an Arabic keyboard layout.
+  The Uno cannot act as a USB keyboard, so it sends one text line per event over
+  its USB cable (serial, 115200 baud). The game server reads these lines.
 
-  KEY MAP (must match config/settings.json "keys")
-    Player 1: q = hit (loop touched the track)    w = docked (loop touched the docking pad)
-              e = loop placed on the start pad    r = loop left the start pad
-    Player 2: u = hit    i = docked    o = loop placed on the start pad    p = loop left the start pad
+  MESSAGES (one line each, ending with a newline)
+    HELLO MISSION v1   the board started (opening the port resets an Uno, so the
+                       game sees this about 2 s after it connects)
+    PING               heartbeat, every second, so the game knows the board is alive
+    P1 HIT             Player 1's loop touched the track
+    P2 HIT             Player 2's loop touched the track
+  These names are a contract with the game (server/serial.js). Never change them
+  without changing the game too.
+
+  There are no start pads and no docking pads. The referees start each race with
+  Ready on their phones and end each run with Finish.
 
   WIRING
     Pin 2  Player 1 track (the long wire)
-    Pin 3  Player 1 docking pad
-    Pin 4  Player 1 start pad
-    Pin 5  Player 2 track
-    Pin 6  Player 2 docking pad
-    Pin 7  Player 2 start pad
+    Pin 3  Player 2 track
     Pin 8  Player 1 buzzer (+ leg; - leg to GND)
     Pin 9  Player 2 buzzer (+ leg; - leg to GND)
-    Both hand-held loops go to GND.
+    GND    Both hand-held loops
+    Leave pins 0 and 1 free: the Uno uses them for the USB link.
 
   Inputs use INPUT_PULLUP, so a pin reads HIGH when nothing touches it and LOW
-  when the loop (which is at GND) touches that wire or pad. No resistors needed.
+  when the loop (which is at GND) touches the track. No resistors needed.
 
-  DEBOUNCE: a change is acted on immediately (so even a quick scrape counts),
-  then that input ignores further changes for 25 ms. Metal-on-metal contact
-  chatters, and this stops one touch from becoming several key presses.
-  The game also ignores hits for 1000 ms after a hit (the "cooldown").
+  DEBOUNCE: a touch is reported at once (so even a quick scrape counts), then
+  that input ignores further changes for 25 ms. Metal-on-metal contact chatters,
+  and this stops one touch from becoming several hits. The game also ignores
+  hits for 1000 ms after a hit (the "cooldown"); that rule lives in the game,
+  not here.
 
   BUZZERS: written for ACTIVE buzzers (they beep when given 5 V). Both can sound
-  at once. If you have PASSIVE buzzers (they only click on 5 V), set
-  PASSIVE_BUZZERS to 1; the sketch then uses tone(), which can only drive one
-  buzzer at a time.
+  at once. An active buzzer drawing 20 mA or less can go straight on the pin; a
+  bigger one needs an NPN transistor (such as a 2N2222 with a 1 kOhm base
+  resistor). If you have PASSIVE buzzers (they only click on 5 V), set
+  PASSIVE_BUZZERS to 1; the sketch then uses tone(), which drives one buzzer at
+  a time on an Uno.
 
-  TEST WITHOUT THE GAME: open Notepad, click in it, and touch each wire and pad
-  with the loop. You should see one letter per touch: q w e r for Player 1 and
-  u i o p for Player 2. Lifting the loop off a start pad types r or p.
+  TEST WITHOUT THE GAME: upload, then open Tools > Serial Monitor at 115200 baud.
+  You should see HELLO MISSION v1, then PING every second. Touch Player 1's track:
+  P1 HIT and a beep. Touch Player 2's track: P2 HIT and a beep. Close the Serial
+  Monitor before starting the game: only one program can open the port.
 
-  Upload: Arduino IDE > Tools > Board > "Arduino Micro" (or SparkFun Pro Micro
-  5V/16MHz if you installed the SparkFun boards), pick the port, Upload.
+  Upload: Arduino IDE > Tools > Board > "Arduino Uno" (or "Arduino UNO R4 Minima"
+  / "UNO R4 WiFi" for an R4), pick the port under Tools > Port, then Upload.
 */
 
-#include <Keyboard.h>
-
 #define PASSIVE_BUZZERS 0     // 0 = active buzzers, 1 = passive buzzers
+
+const unsigned long BAUD_RATE = 115200;
 const unsigned long DEBOUNCE_MS = 25;
 const unsigned long BEEP_MS = 250;
+const unsigned long PING_MS = 1000;
 const unsigned int PASSIVE_TONE_HZ = 2200;
-const unsigned long BOOT_DELAY_MS = 2000; // let the laptop finish recognising the keyboard
 
-const uint8_t BUZZER_PIN[2] = { 8, 9 };
-
-enum Role { TRACK, DOCK, START };
-
-struct Input {
+struct Track {
   uint8_t pin;
-  uint8_t player;     // 0 = Player 1, 1 = Player 2
-  Role role;
-  char keyContact;    // sent when the loop touches (pin goes LOW)
-  char keyRelease;    // sent when the loop lets go (pin goes HIGH), 0 = nothing
-  bool touching;      // accepted state after debounce
+  uint8_t buzzerPin;
+  const char *hitMessage;
+  bool touching;             // accepted state after debounce
   unsigned long lastChange;
+  unsigned long beepUntil;   // 0 = silent
 };
 
-Input inputs[] = {
-  { 2, 0, TRACK, 'q', 0,   false, 0 },
-  { 3, 0, DOCK,  'w', 0,   false, 0 },
-  { 4, 0, START, 'e', 'r', false, 0 },
-  { 5, 1, TRACK, 'u', 0,   false, 0 },
-  { 6, 1, DOCK,  'i', 0,   false, 0 },
-  { 7, 1, START, 'o', 'p', false, 0 },
+Track tracks[] = {
+  { 2, 8, "P1 HIT", false, 0, 0 },
+  { 3, 9, "P2 HIT", false, 0, 0 },
 };
-const uint8_t INPUT_COUNT = sizeof(inputs) / sizeof(inputs[0]);
+const uint8_t TRACK_COUNT = sizeof(tracks) / sizeof(tracks[0]);
 
-unsigned long beepUntil[2] = { 0, 0 };
+unsigned long lastPing = 0;
 
-void sendKey(char k) {
-  // write() presses and releases the key. The Keyboard library sends the
-  // physical key for a US layout, which is exactly the KeyboardEvent.code the
-  // game reads, whatever layout Windows is set to.
-  Keyboard.write(k);
-}
-
-void beep(uint8_t player) {
-  beepUntil[player] = millis() + BEEP_MS;
+void beepOn(Track &t, unsigned long now) {
+  t.beepUntil = now + BEEP_MS;
+  if (t.beepUntil == 0) t.beepUntil = 1; // 0 means silent
 #if PASSIVE_BUZZERS
-  tone(BUZZER_PIN[player], PASSIVE_TONE_HZ, BEEP_MS);
+  tone(t.buzzerPin, PASSIVE_TONE_HZ, BEEP_MS);
 #else
-  digitalWrite(BUZZER_PIN[player], HIGH);
+  digitalWrite(t.buzzerPin, HIGH);
 #endif
 }
 
-void updateBuzzers(unsigned long now) {
+void updateBuzzer(Track &t, unsigned long now) {
+  if (t.beepUntil == 0 || (long)(now - t.beepUntil) < 0) return;
+  t.beepUntil = 0;
 #if !PASSIVE_BUZZERS
-  for (uint8_t p = 0; p < 2; p++) {
-    if (beepUntil[p] && (long)(now - beepUntil[p]) >= 0) {
-      digitalWrite(BUZZER_PIN[p], LOW);
-      beepUntil[p] = 0;
-    }
-  }
-#else
-  (void)now; // tone() stops by itself
+  digitalWrite(t.buzzerPin, LOW);
 #endif
+  // With passive buzzers tone() stops by itself.
 }
 
 void setup() {
-  for (uint8_t i = 0; i < INPUT_COUNT; i++) pinMode(inputs[i].pin, INPUT_PULLUP);
-  for (uint8_t p = 0; p < 2; p++) {
-    pinMode(BUZZER_PIN[p], OUTPUT);
-    digitalWrite(BUZZER_PIN[p], LOW);
+  for (uint8_t i = 0; i < TRACK_COUNT; i++) {
+    pinMode(tracks[i].pin, INPUT_PULLUP);
+    pinMode(tracks[i].buzzerPin, OUTPUT);
+    digitalWrite(tracks[i].buzzerPin, LOW);
   }
-  delay(BOOT_DELAY_MS);
-  Keyboard.begin();
+  Serial.begin(BAUD_RATE);
+  Serial.println("HELLO MISSION v1");
 
-  // Read the starting state without sending hits. If a loop is already
-  // resting on its start pad, tell the game (so it shows "Loop on the start pad").
+  // Read the starting state without reporting a hit: a loop resting on the track
+  // at power-up is not a hit. The next new touch is.
   unsigned long now = millis();
-  for (uint8_t i = 0; i < INPUT_COUNT; i++) {
-    inputs[i].touching = digitalRead(inputs[i].pin) == LOW;
-    inputs[i].lastChange = now;
-    if (inputs[i].role == START && inputs[i].touching) sendKey(inputs[i].keyContact);
+  for (uint8_t i = 0; i < TRACK_COUNT; i++) {
+    tracks[i].touching = digitalRead(tracks[i].pin) == LOW;
+    tracks[i].lastChange = now;
   }
+  lastPing = now;
 }
 
 void loop() {
   unsigned long now = millis();
 
-  for (uint8_t i = 0; i < INPUT_COUNT; i++) {
-    Input &in = inputs[i];
-    bool touching = digitalRead(in.pin) == LOW;
-    if (touching == in.touching) continue;
-    if (now - in.lastChange < DEBOUNCE_MS) continue; // still chattering from the last change
-
-    in.touching = touching;
-    in.lastChange = now;
-
-    if (touching) {
-      sendKey(in.keyContact);
-      if (in.role == TRACK) beep(in.player); // the physical buzzer only sounds on a hit
-    } else if (in.keyRelease) {
-      sendKey(in.keyRelease);
+  for (uint8_t i = 0; i < TRACK_COUNT; i++) {
+    Track &t = tracks[i];
+    bool touching = digitalRead(t.pin) == LOW;
+    if (touching != t.touching && now - t.lastChange >= DEBOUNCE_MS) {
+      t.touching = touching;
+      t.lastChange = now;
+      if (touching) {
+        Serial.println(t.hitMessage);
+        beepOn(t, now);
+      }
     }
+    updateBuzzer(t, now);
   }
 
-  updateBuzzers(now);
+  if (now - lastPing >= PING_MS) {
+    lastPing = now;
+    Serial.println("PING");
+  }
 }

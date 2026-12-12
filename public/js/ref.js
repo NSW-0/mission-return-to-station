@@ -2,7 +2,8 @@
 // it stays connected (and reconnects by itself) for the whole event.
 
 import { connect } from './link.js';
-import { text, put, seconds, scoreFor } from './strings.js';
+import { text, put, seconds, scoreFor, boardLostMidRace } from './strings.js';
+import { shipPictureFor } from './assets.js';
 
 const $ = (sel) => document.querySelector(sel);
 const match = location.pathname.match(/\/ref\/([12])/);
@@ -12,6 +13,7 @@ document.body.dataset.player = String(me);
 document.title = `${text('refTitle')} ${me}: ${text('title')}`;
 
 let state = null;
+let board = null;
 let config = null;
 let shipFiles = new Set();
 let linkState = 'connecting';
@@ -37,6 +39,9 @@ btnText($('#solo'), 'startSolo', 'soloHelp');
 btnText($('#undo'), 'undoHit');
 btnText($('#testHit'), 'testHit', 'testHitHelp');
 btnText($('#finish'), 'manualFinish', 'manualFinishHelp');
+btnText($('#undoFinish'), 'undoFinish', 'undoFinishHelp');
+put($('.board-warn b'), 'boardLost');
+put($('.board-warn span'), 'boardLostHelp');
 btnText($('#reset'), 'reset', 'resetHelp');
 
 function btnText(el, k, helpKey) {
@@ -59,6 +64,7 @@ const link = connect({
     document.body.style.setProperty('--p1', config.colors.p1);
     document.body.style.setProperty('--p2', config.colors.p2);
     $('#testHit').hidden = !config.refTestButtons;
+    render(); // the ship picture follows the player colour
   },
   onAssets(files) {
     shipFiles = new Set(files.filter((f) => f.startsWith('ship/')));
@@ -66,12 +72,14 @@ const link = connect({
   },
   onState(msg) {
     state = msg.state;
+    board = msg.board || null;
     render();
   },
   onEvent(e) {
     if (e.player !== me) return;
     if (e.kind === 'hit' && navigator.vibrate) navigator.vibrate(e.shields === 0 ? [120, 60, 220] : 120);
     if (e.kind === 'docked' && navigator.vibrate) navigator.vibrate([60, 40, 60]);
+    if (e.kind === 'undoFinish' && navigator.vibrate) navigator.vibrate(120);
   },
   onStatus(s) {
     linkState = s;
@@ -112,12 +120,14 @@ $('#solo').addEventListener('click', () => link.send({ t: 'solo' }));
 $('#undo').addEventListener('click', () => link.send({ t: 'undo' }));
 $('#testHit').addEventListener('click', () => link.send({ t: 'testHit' }));
 // Finish and Reset are quick taps.
-// Finish: the loop docked but the pad did not register, so the finish time is now.
+// Finish: there is no docking pad, so this is how every run ends. The finish time is the tap.
 $('#finish').addEventListener('click', () => {
   if (navigator.vibrate) navigator.vibrate(60);
   link.send({ t: 'manualFinish', heldMs: 0 });
 });
-// Reset: ends the round at once and saves nothing.
+// Undo finish: Finish was tapped by mistake, so the player is back in the race.
+$('#undoFinish').addEventListener('click', () => link.send({ t: 'undoFinish' }));
+// Reset: ends the round at once and saves nothing. Also used for a false start.
 $('#reset').addEventListener('click', () => {
   if (navigator.vibrate) navigator.vibrate(60);
   link.send({ t: 'reset' });
@@ -167,15 +177,22 @@ function render() {
   if (phase === 'countdown') hint = 'phaseCountdown';
   if (phase === 'racing') hint = '';
   if (phase === 'result') hint = state.result && state.result.winner === me ? 'youWon' : 'phaseResult';
-  if (state.notice && state.notice.kind === 'falseStart') hint = 'falseStart';
-  const hintText = hint ? text(hint, { name: state.notice ? state.notice.name : '' }) : '';
+  const hintText = hint ? text(hint) : '';
   if ($('.phase-hint').textContent !== hintText) $('.phase-hint').textContent = hintText;
 
-  // ship picture shows the player's state
+  // ship picture shows the player's state, turned to the player colour set on /admin
   const ship = $('.ship');
   const file = `ship/p${me}_${shipState(p)}.png`;
-  if (shipFiles.has(file)) {
-    if (!ship.src.endsWith(file)) ship.src = `/assets/${file}`;
+  if (shipFiles.has(file) && config) {
+    const color = config.colors[`p${me}`];
+    const want = `${file}|${color}`;
+    if (ship.dataset.want !== want) {
+      ship.dataset.want = want;
+      const reference = shipFiles.has(`ship/p${me}_shield3.png`) ? `ship/p${me}_shield3.png` : file;
+      shipPictureFor(me, file, color, reference).then((src) => {
+        if (ship.dataset.want === want) ship.src = src; // a newer state may have arrived meanwhile
+      });
+    }
     ship.hidden = false;
   } else ship.hidden = true;
 
@@ -209,8 +226,12 @@ function render() {
   $('#solo').disabled = !soloOk;
   setOnce('soloHelp', String(soloOk), () => { $('#solo small').textContent = soloOk ? '' : text('soloHelp'); });
   $('#undo').disabled = !online || !p.active || !(phase === 'racing' || phase === 'result') || p.shields >= p.maxShields;
-  const canFinish = p.active && (phase === 'racing' || phase === 'result') && p.status !== 'docked';
+  const canFinish = p.active && phase === 'racing' && p.status === 'racing';
   $('#finish').disabled = !online || !canFinish;
+  const fuelLeft = state.goAt != null && link.serverNow() < state.goAt + state.fuelMs;
+  const canUndoFinish = p.active && (phase === 'racing' || phase === 'result') && p.status === 'docked' && fuelLeft;
+  $('#undoFinish').disabled = !online || !canUndoFinish;
+  $('.board-warn').hidden = !boardLostMidRace(board, phase);
   $('#reset').disabled = !online || phase === 'idle';
   $('#testHit').disabled = !online || phase !== 'racing' || p.status !== 'racing';
 }

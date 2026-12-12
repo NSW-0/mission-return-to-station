@@ -22,6 +22,8 @@
   </header>
 
   <main>
+    <p class="board-warn" role="alert" hidden><b></b><span></span></p>
+
     <section class="card" aria-live="polite">
       <div class="card-top">
         <img class="ship" alt="" hidden>
@@ -51,7 +53,8 @@
     <section class="race">
       <button class="btn test" id="testHit" type="button" hidden></button>
       <button class="btn" id="undo" type="button"></button>
-      <button class="btn" id="finish" type="button"></button>
+      <button class="btn finish" id="finish" type="button"></button>
+      <button class="btn" id="undoFinish" type="button"></button>
       <button class="btn danger" id="reset" type="button"></button>
     </section>
   </main>

@@ -5,8 +5,6 @@ export const STRINGS = {
   title:            'Mission: Return to Station',
   player:           'Player {n}',
   waitingPlayers:   'Waiting for players',
-  loopOnPad:        'Loop on the start pad',
-  loopOffPad:       'Place the loop on the start pad',
   refOnline:        'Referee phone connected',
   refOffline:       'Referee phone not connected (see the Connect tab)',
 
@@ -29,15 +27,12 @@ export const STRINGS = {
   getReady:         'Hands steady',
 
   // Race messages
-  falseStart:       'False start: {name}',
-  falseStartHelp:   'Keep the loop on the start pad until GO. Referees, press Ready again.',
   winnerScore:      'Winner!',
   lastedLonger:     'Lasted longer!',
   moreShields:      'Kept more shields!',
   tie:              'Tie: rematch',
   missionComplete:  'Mission complete',
   missionFailed:    'Mission failed',
-  manualFinishTag:  'referee finish',
 
   // Leaderboard
   leaderboard:      'Top scores',
@@ -50,8 +45,17 @@ export const STRINGS = {
   spaceFact:        'Did you know?',
   source:           'Source: {name}',
 
+  // The Arduino Uno board (display idle screen, phones, Connect page, admin)
+  boardConnected:   'Board connected',
+  boardSearching:   'Looking for the board…',
+  boardNotFound:    'Board not found: check the USB cable',
+  boardBusy:        'Board port busy: close the Arduino Serial Monitor',
+  boardNoHeartbeat: 'Board not responding (no heartbeat for 3 s)',
+  boardUnavailable: 'Board cannot be read: run npm install',
+  boardLost:        'Board disconnected: hits are not counted',
+  boardLostHelp:    'The race keeps running; the referees decide.',
+
   // Display page system messages
-  focusLost:        'Click here: the game window must be in front or hits will not count',
   serverLost:       'Lost contact with the game server. Is the black server window still open?',
 
   // Referee phone
@@ -66,9 +70,11 @@ export const STRINGS = {
   testHit:          'Test hit',
   testHitHelp:      'Same as touching the wire. Turn off on /admin for the event.',
   manualFinish:     'Finish',
-  manualFinishHelp: 'Docking pad did not register: docks the player now',
+  manualFinishHelp: 'Tap the moment the player reaches the end',
+  undoFinish:       'Undo finish',
+  undoFinishHelp:   'Tapped Finish by mistake: back into the race',
   reset:            'Reset',
-  resetHelp:        'Ends the round. Nothing is saved.',
+  resetHelp:        'Ends the round, also for a false start. Nothing is saved.',
   connected:        'Connected',
   reconnecting:     'Reconnecting…',
   badKey:           'This link is out of date. Scan the QR code on the Connect page again.',
@@ -99,4 +105,20 @@ export function seconds(ms, digits = 1) {
 /** Points a docked run scores. Must match server/scoring.js. */
 export function scoreFor(fuelLeftMs, shields, rule) {
   return Math.round((Math.max(0, fuelLeftMs) / 1000) * rule.perSecond) + shields * rule.perShield;
+}
+
+/** The strings key for a board status from the server. */
+export function boardStatusKey(status) {
+  return {
+    connected: 'boardConnected',
+    notFound: 'boardNotFound',
+    busy: 'boardBusy',
+    noHeartbeat: 'boardNoHeartbeat',
+    unavailable: 'boardUnavailable',
+  }[status] || 'boardSearching';
+}
+
+/** True when the board was working and has dropped out while a race is on. */
+export function boardLostMidRace(board, phase) {
+  return Boolean(board && board.everConnected && board.status !== 'connected' && (phase === 'countdown' || phase === 'racing'));
 }

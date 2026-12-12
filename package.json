@@ -6,15 +6,16 @@
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
-    "test": "node --test test/game.test.js"
+    "test": "node --test \"test/*.test.js\""
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "dependencies": {
     "@fontsource/chakra-petch": "^5.3.0",
     "express": "^4.22.3",
     "qrcode": "^1.5.4",
+    "serialport": "^13.0.0",
     "ws": "^8.23.0"
   }
 }

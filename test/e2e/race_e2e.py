@@ -1,8 +1,10 @@
 """End-to-end test in a real browser (Playwright).
 
-Simulates the buzz wire boards with keyboard events on the display page and the
-two referees with phone-sized pages. Starts its own server on port 3199 with a
-throwaway settings and results file, so your real leaderboard is never touched.
+Simulates the Arduino Uno with the server's pretend serial port (--mock-serial):
+test lines such as "P1 HIT" go through the same line parser as the real port.
+Simulates the two referees with phone-sized pages, which finish each run with
+Finish. Starts its own server on port 3199 with a throwaway settings and results
+file, so your real leaderboard is never touched.
 
     python test/e2e/race_e2e.py            (uses Playwright Chromium, or Edge/Chrome if that is missing)
     python test/e2e/race_e2e.py --shots out_dir
@@ -28,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PORT = 3199
 BASE = f"http://localhost:{PORT}"
 
-FAST = {"fuelSeconds": 8, "countdownSeconds": 3, "resultSeconds": 3, "hitCooldownMs": 1000, "falseStartSeconds": 2, "shields": 3}
+FAST = {"fuelSeconds": 8, "countdownSeconds": 3, "resultSeconds": 3, "hitCooldownMs": 1000, "shields": 3}
 
 results = []
 console_errors = []
@@ -45,7 +47,7 @@ class Server:
         env = dict(os.environ, PORT=str(PORT), MRS_NO_OPEN="1",
                    MRS_CONFIG=str(Path(self.tmp) / "settings.json"), MRS_DATA=str(Path(self.tmp) / "results.json"))
         self.log = open(Path(self.tmp) / "server.log", "a")
-        self.proc = subprocess.Popen(["node", str(ROOT / "server" / "index.js")], cwd=ROOT, env=env, stdout=self.log, stderr=self.log)
+        self.proc = subprocess.Popen(["node", str(ROOT / "server" / "index.js"), "--mock-serial"], cwd=ROOT, env=env, stdout=self.log, stderr=self.log)
         for _ in range(100):
             try:
                 urllib.request.urlopen(BASE + "/api/assets", timeout=1)
@@ -145,6 +147,41 @@ def press(c, code):
     c.display.keyboard.press(code)
 
 
+def uno(data):
+    """Raw bytes from the pretend Arduino Uno, through the same line parser as the real port."""
+    api("/api/mock-serial", {"data": data})
+
+
+def uno_action(action):
+    api("/api/mock-serial", {"action": action})
+
+
+def hit(player):
+    uno(f"P{player} HIT\r\n")
+
+
+def board():
+    return api("/api/state")["board"]
+
+
+def wait_board(status, timeout=6.0):
+    end = time.time() + timeout
+    b = None
+    while time.time() < end:
+        b = board()
+        if b["status"] == status:
+            return b
+        time.sleep(0.05)
+    raise AssertionError(f"timed out waiting for board {status}; board is {b and b['status']}")
+
+
+def finish(page):
+    """The referee taps Finish the moment the player reaches the end."""
+    page.locator("#finish").scroll_into_view_if_needed()
+    page.wait_for_selector("#finish:not([disabled])")
+    page.click("#finish")
+
+
 def shot(c, page, name):
     if c.shots:
         page.screenshot(path=str(Path(c.shots) / f"{name}.png"))
@@ -152,9 +189,11 @@ def shot(c, page, name):
 
 # ---------------------------------------------------------------- scenarios
 
-@scenario("1 Normal race: both Ready, countdown, P1 docks first and wins, leaderboard updates")
+@scenario("1 Normal race: both Ready, countdown, Uno hits, both referees tap Finish, P1 wins, leaderboard updates")
 def s_normal(c):
     before = len(api("/api/races")["races"])
+    c.display.wait_for_selector(".board-state[data-status='connected']")
+    check("Board connected" in c.display.inner_text(".board-state"), "idle screen shows the board")
     ref_ready(c.ref1, "Amal")
     c.display.wait_for_timeout(150)
     check(state()["phase"] == "arming", "one ready should be arming")
@@ -169,10 +208,12 @@ def s_normal(c):
     # both fuel readouts must agree (same GO tick)
     f1, f2 = c.display.evaluate("() => [...document.querySelectorAll('.fuel-sec')].map((e) => e.textContent)")
     check(f1 == f2, f"fuel differs {f1} vs {f2}")
-    press(c, "KeyW")
-    wait_for(lambda s: s["players"]["1"]["status"] == "docked", what="P1 docked")
+    hit(2)
+    wait_for(lambda s: s["players"]["2"]["shields"] == 2, 2, "P2 HIT from the Uno")
+    finish(c.ref1)
+    wait_for(lambda s: s["players"]["1"]["status"] == "docked", what="P1 finished")
     c.display.wait_for_timeout(500)
-    press(c, "KeyI")
+    finish(c.ref2)
     s = wait_for(lambda s: s["phase"] == "result", what="result")
     check(s["result"]["winner"] == 1 and s["result"]["outcome"] == "score", f"winner {s['result']}")
     p1 = s["players"]["1"]
@@ -181,6 +222,7 @@ def s_normal(c):
     c.display.wait_for_timeout(400)
     verdict = c.display.inner_text("#half1 .verdict")
     check("Winner!" in verdict and f"{expected} points" in verdict, f"verdict text: {verdict!r}")
+    check("referee finish" not in verdict, "no referee-finish tag: every finish is a referee finish now")
     check("winner" in c.display.get_attribute("#half1", "class"), "winner half lit")
     shot(c, c.display, "result")
     check("Docked" in c.ref1.inner_text(".status"), "ref1 shows docked")
@@ -197,31 +239,32 @@ def s_normal(c):
     shot(c, c.display, "idle_leaderboard")
 
 
-@scenario("2 False start: KeyR during countdown cancels, shows message, back to Ready")
-def s_false_start(c):
+@scenario("2 False start is the referee's call: Reset during the countdown; old pad keys do nothing")
+def s_false_start_reset(c):
+    before = api("/api/races")
     ref_ready(c.ref1, "Amal")
     ref_ready(c.ref2, "Badr")
     wait_for(lambda s: s["phase"] == "countdown", what="countdown")
-    c.display.wait_for_timeout(800)
-    press(c, "KeyR")
-    s = wait_for(lambda s: s["phase"] == "arming", what="arming")
-    check(s["notice"] and s["notice"]["name"] == "Amal", f"notice names Amal: {s['notice']}")
-    c.display.wait_for_selector("#notice.show")
-    text = c.display.inner_text("#notice .msg")
-    check("False start: Amal" in text, f"notice text {text!r}")
-    shot(c, c.display, "false_start")
-    check(not s["players"]["1"]["ready"] and not s["players"]["2"]["ready"], "ready cleared")
-    c.ref1.wait_for_function("document.querySelector('#ready').textContent.includes('Ready') && !document.querySelector('#ready').textContent.includes('Cancel')")
+    for code in ("KeyR", "KeyP", "KeyW", "KeyE"):
+        press(c, code)
+    uno("P1 START_OFF\r\n")
+    c.display.wait_for_timeout(300)
+    check(state()["phase"] == "countdown", "nothing cancels the countdown by itself")
+    check(not c.display.is_visible("#notice"), "no automatic false start message")
+    c.ref1.click("#reset")
+    wait_for(lambda s: s["phase"] == "idle", 1.5, "idle after Reset")
+    check(len(api("/api/races")["races"]) == len(before["races"]), "nothing saved")
+    c.ref1.wait_for_function("!document.querySelector('#ready').textContent.includes('Cancel')")
 
 
-@scenario("3 Cooldown: three KeyQ within 500 ms remove one shield")
+@scenario("3 Cooldown: three P1 HIT lines within 500 ms remove one shield")
 def s_cooldown(c):
     start_duel(c)
-    press(c, "KeyQ")
+    hit(1)
     c.display.wait_for_timeout(200)
-    press(c, "KeyQ")
+    hit(1)
     c.display.wait_for_timeout(200)
-    press(c, "KeyQ")
+    hit(1)
     s = wait_for(lambda s: s["players"]["1"]["ignoredHits"] == 2, what="2 ignored hits")
     check(s["players"]["1"]["shields"] == 2 and s["players"]["1"]["hits"] == 1, f"shields {s['players']['1']['shields']}")
     c.display.wait_for_timeout(150)
@@ -229,11 +272,11 @@ def s_cooldown(c):
     check(c.ref1.locator(".hex.lost").count() == 1, "one lost shield on phone")
 
 
-@scenario("4 Shields down: three hits >1 s apart knock P1 out, P2 keeps racing")
+@scenario("4 Shields down: three hits >1 s apart knock P1 out, P2 keeps racing; Finish is off for P1")
 def s_shields_down(c):
     start_duel(c)
     for i in range(3):
-        press(c, "KeyQ")
+        hit(1)
         if i == 0:
             c.display.wait_for_timeout(130)
             shot(c, c.display, "hit_effect")  # debris striking, half flashing
@@ -245,17 +288,17 @@ def s_shields_down(c):
     check(s["players"]["2"]["status"] == "racing" and s["phase"] == "racing", "P2 still racing")
     check("Shields down" in c.display.inner_text("#half1 .status"), "display says Shields down")
     shot(c, c.display, "shields_down")
-    # 8: a dock after shields down is ignored
-    press(c, "KeyW")
-    c.display.wait_for_timeout(150)
-    check(state()["players"]["1"]["status"] == "shieldsDown", "dock after shields down ignored")
+    c.ref1.wait_for_selector("#finish[disabled]")
+    c.ref1.evaluate("() => { const b = document.querySelector('#finish'); b.disabled = false; b.click(); }")
+    c.display.wait_for_timeout(200)
+    check(state()["players"]["1"]["status"] == "shieldsDown", "a finish after shields down is refused")
 
 
 @scenario("5+6 Out of fuel; both fail: the one who lasted longer wins")
 def s_out_of_fuel(c):
     start_duel(c)
     for _ in range(3):
-        press(c, "KeyU")
+        hit(2)
         c.display.wait_for_timeout(1050)
     s = wait_for(lambda s: s["phase"] == "result", 10, "result after fuel")
     check(s["players"]["1"]["status"] == "outOfFuel", "P1 out of fuel")
@@ -274,20 +317,20 @@ def s_tie(c):
     check("Tie: rematch" in c.display.inner_text("#half1 .verdict"), "tie verdict")
 
 
-@scenario("7 A dock during a cooldown still counts")
-def s_dock_cooldown(c):
+@scenario("7 A Finish during a cooldown still counts")
+def s_finish_cooldown(c):
     start_duel(c)
-    press(c, "KeyU")
+    hit(2)
     c.display.wait_for_timeout(100)
-    press(c, "KeyI")
-    s = wait_for(lambda s: s["players"]["2"]["status"] == "docked", what="P2 docked in cooldown")
+    finish(c.ref2)
+    s = wait_for(lambda s: s["players"]["2"]["status"] == "docked", what="P2 finished in cooldown")
     check(s["players"]["2"]["shields"] == 2, "kept 2 shields")
 
 
 @scenario("9 Undo hit gives a shield back, never above 3")
 def s_undo(c):
     start_duel(c)
-    press(c, "KeyQ")
+    hit(1)
     wait_for(lambda s: s["players"]["1"]["shields"] == 2, what="hit")
     c.ref1.wait_for_selector("#undo:not([disabled])")
     c.ref1.click("#undo")
@@ -297,6 +340,28 @@ def s_undo(c):
     c.ref1.evaluate("() => { const b = document.querySelector('#undo'); b.disabled = false; b.click(); }")
     c.display.wait_for_timeout(200)
     check(state()["players"]["1"]["shields"] == 3, "never above 3")
+
+
+@scenario("Undo finish: a mistaken Finish tap puts the player back in the race")
+def s_undo_finish(c):
+    start_duel(c)
+    check(c.ref1.is_disabled("#undoFinish"), "Undo finish is off before a finish")
+    c.display.wait_for_timeout(1000)
+    finish(c.ref1)
+    wait_for(lambda s: s["players"]["1"]["status"] == "docked", 2, "P1 finished by mistake")
+    c.ref1.wait_for_selector("#undoFinish:not([disabled])")
+    shot(c, c.ref1, "ref_undo_finish")
+    c.ref1.click("#undoFinish")
+    s = wait_for(lambda s: s["players"]["1"]["status"] == "racing", 2, "P1 back in the race")
+    check(s["players"]["1"]["timeMs"] is None, "finish time cleared")
+    c.ref1.wait_for_selector("#undoFinish[disabled]")
+    c.display.wait_for_function("document.querySelector('#half1 .status').textContent.includes('Racing')")
+    hit(1)
+    wait_for(lambda s: s["players"]["1"]["shields"] == 2, 2, "hits count again")
+    c.display.wait_for_timeout(800)
+    finish(c.ref1)
+    s = wait_for(lambda s: s["players"]["1"]["status"] == "docked", 2, "P1 finished for real")
+    check(s["players"]["1"]["timeMs"] > 1500, f"the real finish time counts: {s['players']['1']['timeMs']} ms")
 
 
 @scenario("Test hit button on the phone works like touching the wire, and can be turned off")
@@ -319,12 +384,12 @@ def s_manual_finish(c):
     s0 = start_duel(c)
     c.display.wait_for_timeout(1500)
     c.ref2.locator("#finish").scroll_into_view_if_needed()
+    check("Tap the moment" in c.ref2.inner_text("#finish"), "new Finish help text")
     t_tap = state()["now"]
     c.ref2.click("#finish")
     s = wait_for(lambda s: s["players"]["2"]["status"] == "docked", 1.5, "finish right after a tap")
     p = s["players"]["2"]
     expected = t_tap - s0["goAt"]
-    check(p["manualFinish"], "flagged as manual")
     check(abs(p["timeMs"] - expected) < 250, f"finish {p['timeMs']} ms vs tap at {expected:.0f} ms")
 
 
@@ -332,8 +397,8 @@ def s_manual_finish(c):
 def s_reset(c):
     before = api("/api/races")
     start_duel(c)
-    press(c, "KeyW")
-    wait_for(lambda s: s["players"]["1"]["status"] == "docked", what="P1 docked")
+    finish(c.ref1)
+    wait_for(lambda s: s["players"]["1"]["status"] == "docked", what="P1 finished")
     c.ref2.click("#reset")
     wait_for(lambda s: s["phase"] == "idle", 1.5, "idle right after a tap on Reset")
     after = api("/api/races")
@@ -350,16 +415,16 @@ def s_solo(c):
     c.ref2.click("#solo")
     s = wait_for(lambda s: s["phase"] == "countdown", what="solo countdown")
     check(s["mode"] == "solo" and s["players"]["1"]["status"] == "sittingOut", "P1 sits out")
-    press(c, "KeyR")  # the empty board must not false-start a solo race
     wait_for(lambda s: s["phase"] == "racing", 5, "solo racing")
-    press(c, "KeyQ")
+    hit(1)
     c.display.wait_for_timeout(100)
-    check(state()["players"]["1"]["hits"] == 0, "P1 keys ignored")
+    check(state()["players"]["1"]["hits"] == 0, "P1 hits ignored")
+    check(c.ref1.is_disabled("#finish"), "the sitting-out referee cannot finish")
     c.display.wait_for_timeout(700)
     shot(c, c.display, "solo")
-    press(c, "KeyI")
+    finish(c.ref2)
     s = wait_for(lambda s: s["phase"] == "result", what="solo result")
-    check(s["result"]["outcome"] == "soloDocked", "solo docked")
+    check(s["result"]["outcome"] == "soloDocked", "solo finished")
     c.display.wait_for_timeout(300)
     check("Mission complete" in c.display.inner_text("#half2 .verdict"), "mission complete shown")
     check(any(e["name"] == "Sara" for e in api("/api/races")["leaderboard"]), "solo time on leaderboard")
@@ -368,7 +433,7 @@ def s_solo(c):
 @scenario("13 Refreshing the display mid-race keeps the race and timers")
 def s_refresh(c):
     start_duel(c)
-    press(c, "KeyQ")
+    hit(1)
     c.display.wait_for_timeout(1500)
     c.display.reload()
     c.display.wait_for_selector("#stage[data-phase='racing']")
@@ -389,26 +454,96 @@ def s_phone_reconnect(c):
     c.ref1.evaluate("() => window.__sockets.forEach((s) => s.close())")
     c.ref1.wait_for_selector(".link[data-state='closed'], .link[data-state='connecting']", timeout=8000)
     check("Reconnecting" in c.ref1.inner_text(".link"), "phone shows Reconnecting")
-    press(c, "KeyQ")  # happens while the phone is offline
+    hit(1)  # happens while the phone is offline
     c.display.wait_for_timeout(300)
     c.ref1_ctx.set_offline(False)
     c.ref1.wait_for_selector(".link[data-state='open']", timeout=10000)
     c.ref1.wait_for_function("document.querySelectorAll('.hex.lost').length === 1", timeout=5000)
 
 
-@scenario("15 Display losing focus shows the red overlay")
-def s_focus(c):
-    check(c.display.eval_on_selector("#focusOverlay", "e => e.hidden"), "overlay hidden while focused")
-    # Headless browsers always report focus, so fake the window losing it.
-    c.display.evaluate("() => { document.hasFocus = () => false; window.dispatchEvent(new Event('blur')); }")
-    c.display.wait_for_function("!document.querySelector('#focusOverlay').hidden", timeout=3000)
-    shot(c, c.display, "focus_lost")
-    check("game window must be in front" in c.display.inner_text("#focusOverlay"), "overlay text")
-    c.display.evaluate("() => { delete document.hasFocus; window.dispatchEvent(new Event('focus')); }")
-    c.display.wait_for_function("document.querySelector('#focusOverlay').hidden", timeout=3000)
+@scenario("Serial: a split line, two lines in one chunk, \\r and spaces, a garbled line, blank lines")
+def s_serial_lines(c):
+    start_duel(c)
+    unknown0 = board()["unknownCount"]
+    uno("P1 H")
+    c.display.wait_for_timeout(150)
+    check(state()["players"]["1"]["hits"] == 0, "half a line does nothing yet")
+    uno("IT\r\n")
+    wait_for(lambda s: s["players"]["1"]["hits"] == 1, 2, "the split line becomes one hit")
+    c.display.wait_for_timeout(1050)
+    uno("P1 HIT\r\nP2 HIT\r\n")
+    wait_for(lambda s: s["players"]["1"]["hits"] == 2 and s["players"]["2"]["hits"] == 1, 2, "two lines in one chunk")
+    c.display.wait_for_timeout(1050)
+    uno("P1 HÿT\r\n\r\n   \r\nP1 DOCK\r\n")
+    c.display.wait_for_timeout(200)
+    s = state()
+    check(s["players"]["1"]["hits"] == 2 and s["players"]["1"]["status"] == "racing", "garbled lines change nothing")
+    b = board()
+    check(b["unknownCount"] == unknown0 + 2, f"two unknown lines counted ({b['unknownCount'] - unknown0}), blank lines ignored")
+    uno("  P2 HIT \r\n")
+    wait_for(lambda s: s["players"]["2"]["hits"] == 2, 2, "spaces and \\r trimmed")
+    press(c, "F2")
+    c.display.wait_for_selector("#debug:not([hidden])")
+    c.display.wait_for_function("document.querySelector('#debugText').textContent.includes('unknown lines " + str(unknown0 + 2) + "')", timeout=3000)
+    shot(c, c.display, "debug_serial")
+    press(c, "F2")
 
 
-@scenario("17 Laptop fallback: Enter starts a race and Backspace resets")
+@scenario("Serial: the Uno unplugged mid-race warns the display and both phones; the race keeps running; it reconnects")
+def s_unplug(c):
+    start_duel(c)
+    uno_action("unplug")
+    wait_board("notFound", 3)
+    c.display.wait_for_selector("#notice.show")
+    check("Board disconnected" in c.display.inner_text("#notice"), "display warning")
+    c.ref1.wait_for_selector(".board-warn:not([hidden])")
+    c.ref2.wait_for_selector(".board-warn:not([hidden])")
+    shot(c, c.display, "board_lost")
+    shot(c, c.ref1, "ref_board_lost")
+    c.display.wait_for_timeout(500)
+    check(state()["phase"] == "racing", "the race keeps running")
+    uno_action("plug")
+    wait_board("connected", 4)  # retried every 2 s
+    c.display.wait_for_selector("#notice:not(.show)", state="attached")
+    c.ref1.wait_for_selector(".board-warn", state="hidden")
+    hit(2)
+    wait_for(lambda s: s["players"]["2"]["hits"] == 1, 2, "hits count again after reconnecting")
+
+
+@scenario("Serial: the heartbeat stops for 3 s: No heartbeat shown, port kept open; PING brings it back")
+def s_heartbeat(c):
+    wait_board("connected", 4)
+    uno_action("stopPing")
+    t0 = time.time()
+    try:
+        wait_board("noHeartbeat", 5)
+        took = time.time() - t0
+        check(2.0 < took < 4.6, f"no heartbeat after {took:.1f} s")
+        c.display.wait_for_selector(".board-state[data-status='noHeartbeat']")
+        check("no heartbeat" in c.display.inner_text(".board-state"), "idle screen shows it")
+        shot(c, c.display, "no_heartbeat")
+    finally:
+        uno_action("startPing")
+    wait_board("connected", 3)
+
+
+@scenario("Serial: HELLO MISSION v1 in the middle of a race (Uno reset) is only logged")
+def s_hello_midrace(c):
+    start_duel(c)
+    hit(2)
+    wait_for(lambda s: s["players"]["2"]["hits"] == 1, 2, "a hit first")
+    before = state()["players"]
+    uno("HELLO MISSION v1\r\n")
+    c.display.wait_for_timeout(300)
+    s = state()
+    check(s["phase"] == "racing", "race unchanged")
+    for pid in ("1", "2"):
+        for k in ("status", "shields", "hits", "doneAt"):
+            check(s["players"][pid][k] == before[pid][k], f"P{pid} {k} unchanged")
+    check(board()["log"][0]["kind"] == "hello", "HELLO is logged")
+
+
+@scenario("17 Laptop fallback: Enter starts a race and Backspace resets; F2 shows the board")
 def s_fallback(c):
     press(c, "Enter")
     wait_for(lambda s: s["phase"] == "countdown", what="countdown from Enter")
@@ -417,14 +552,15 @@ def s_fallback(c):
     wait_for(lambda s: s["phase"] == "idle", what="idle from Backspace")
     press(c, "F2")
     c.display.wait_for_selector("#debug:not([hidden])")
+    c.display.wait_for_timeout(1100)
     text = c.display.inner_text("#debugText")
-    check("Last keys received" in text and "Connected" in text, "debug panel content")
+    check("Last hit inputs" in text and "Connected" in text and "Board (Arduino Uno)" in text and "PING" in text, "debug panel content")
     shot(c, c.display, "debug_panel")
     press(c, "F2")
 
 
-@scenario("18 Arabic keyboard layout: key 'ض' with code KeyQ counts as a hit; held keys (repeat) ignored")
-def s_arabic(c):
+@scenario("Keyboard simulation: Q is a P1 hit (also with an Arabic layout, held keys ignored); off means ignored")
+def s_keyboard_sim(c):
     start_duel(c)
     c.display.evaluate("""() => {
         window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyQ', key: 'ض', bubbles: true }));
@@ -436,6 +572,16 @@ def s_arabic(c):
     }""")
     c.display.wait_for_timeout(200)
     check(state()["players"]["1"]["hits"] == 1, "repeat ignored")
+    api("/api/settings", {**api("/api/settings"), "keyboardSimulation": False})
+    try:
+        c.display.wait_for_timeout(300)
+        press(c, "KeyU")
+        c.display.wait_for_timeout(300)
+        check(state()["players"]["2"]["hits"] == 0, "keyboard ignored when simulation is off")
+        hit(2)
+        wait_for(lambda s: s["players"]["2"]["hits"] == 1, 2, "the Uno still counts")
+    finally:
+        api("/api/settings", {**api("/api/settings"), "keyboardSimulation": True})
 
 
 @scenario("Live score counts down with the fuel while racing")
@@ -449,7 +595,7 @@ def s_live_score(c):
     check(abs(phone - b) <= 20, f"phone shows {phone}, display {b}")
 
 
-@scenario("QR codes live on the Connect page, not on the display; it shows both phones connected")
+@scenario("QR codes live on the Connect page, not on the display; it shows both phones and the board connected")
 def s_connect_page(c):
     check(c.display.locator("img.qr").count() == 0, "no QR code on the display")
     page = c.display.context.new_page()
@@ -461,7 +607,35 @@ def s_connect_page(c):
         check("/ref/1?k=" in page.inner_text('[data-player="1"] .url'), "ref 1 link shown")
         page.wait_for_selector('.display-state[data-on="true"]')
         check("open" in page.inner_text(".display-state"), "connect page sees the display window")
+        page.wait_for_selector(".board-state[data-status='connected']")
+        check("Board connected (MOCK)" in page.inner_text(".board-state"), "connect page shows the board and its port")
         shot(c, page, "connect_page")
+    finally:
+        page.close()
+        c.display.bring_to_front()
+
+
+@scenario("Admin: board status, the serial port picker and keyboard simulation")
+def s_admin(c):
+    page = c.display.context.new_page()
+    try:
+        page.goto(BASE + "/admin")
+        page.wait_for_selector("#boardStatus[data-status='connected']")
+        check("Board connected on MOCK" in page.inner_text("#boardStatus"), "admin board status")
+        page.wait_for_function("[...document.querySelectorAll('#portSelect option')].some((o) => o.value === 'MOCK')")
+        check("now MOCK" in page.inner_text("#portSelect option[value='auto']"), "automatic shows the port it picks")
+        check(page.is_checked("[name=keyboardSimulation]"), "keyboard simulation on by default")
+        check(page.locator("[name=k_p1_dock], [name=k_p1_padOn], [name=falseStartSeconds]").count() == 0, "no pad settings")
+        page.select_option("#portSelect", "MOCK")
+        page.click("button[type=submit]")
+        page.wait_for_selector("#saveMsg.ok")
+        check(api("/api/settings")["serialPort"] == "MOCK", "port saved")
+        page.evaluate("() => { document.querySelector('#saveMsg').className = ''; }")
+        page.select_option("#portSelect", "auto")
+        page.click("button[type=submit]")
+        page.wait_for_selector("#saveMsg.ok")
+        check(api("/api/settings")["serialPort"] == "auto", "back to automatic")
+        shot(c, page, "admin")
     finally:
         page.close()
         c.display.bring_to_front()
@@ -479,24 +653,25 @@ def s_auto_reload(c):
     c.display.wait_for_selector("#stage[data-phase='idle']")
 
 
-@scenario("F2 test buttons on the display give a hit and a dock without the boards")
+@scenario("F2 test buttons on the display give a hit for each player without the Uno")
 def s_test_buttons(c):
     start_duel(c)
     press(c, "F2")
     c.display.wait_for_selector("#debug:not([hidden]) .test-row button.hit")
+    check(c.display.locator(".test-row button").count() == 2, "one Hit button per player, no pad buttons")
     shot(c, c.display, "test_buttons")
     c.display.click('.test-row[data-player="1"] button.hit')
-    wait_for(lambda s: s["players"]["1"]["hits"] == 1 and s["players"]["1"]["shields"] == 2, 2, "hit from the test button")
-    c.display.click('.test-row[data-player="2"] button.dock')
-    wait_for(lambda s: s["players"]["2"]["status"] == "docked", 2, "dock from the test button")
+    wait_for(lambda s: s["players"]["1"]["hits"] == 1 and s["players"]["1"]["shields"] == 2, 2, "P1 hit from the test button")
+    c.display.click('.test-row[data-player="2"] button.hit')
+    wait_for(lambda s: s["players"]["2"]["hits"] == 1, 2, "P2 hit from the test button")
     press(c, "F2")
 
 
 @scenario("Result screen shows for 3 seconds, then the scores")
 def s_result_time(c):
     start_duel(c)
-    press(c, "KeyW")
-    press(c, "KeyI")
+    finish(c.ref1)
+    finish(c.ref2)
     s = wait_for(lambda s: s["phase"] == "result", 2, "result")
     t0 = time.time()
     wait_for(lambda s: s["phase"] == "idle", 6, "scores after the result")
@@ -522,26 +697,34 @@ def s_reset_scores(c):
     c.display.wait_for_selector(".lb-empty", state="visible")
 
 
-@scenario("Latency: key press to display change on localhost")
+@scenario("Latency: Uno line (and simulated key) to display change on localhost")
 def s_latency(c):
     start_duel(c)
     ms = c.display.evaluate("""() => new Promise((resolve) => {
-        const el = document.querySelector('#half2 .hits b');
+        const t0 = performance.now();
+        const obs = new MutationObserver(() => { obs.disconnect(); resolve(performance.now() - t0); });
+        obs.observe(document.querySelector('#half2 .hits'), { childList: true, subtree: true, characterData: true });
+        fetch('/api/mock-serial', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: 'P2 HIT\\r\\n' }) });
+    })""")
+    c.latency = ms
+    print(f"    Uno line to display update: {ms:.1f} ms")
+    check(ms < 100, f"{ms:.1f} ms")
+    c.display.wait_for_timeout(1100)
+    ms2 = c.display.evaluate("""() => new Promise((resolve) => {
         const t0 = performance.now();
         const obs = new MutationObserver(() => { obs.disconnect(); resolve(performance.now() - t0); });
         obs.observe(document.querySelector('#half2 .hits'), { childList: true, subtree: true, characterData: true });
         window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyU', key: 'u' }));
     })""")
-    c.latency = ms
-    print(f"    key press to display update: {ms:.1f} ms")
-    check(ms < 100, f"{ms:.1f} ms")
+    print(f"    key press to display update: {ms2:.1f} ms")
+    check(ms2 < 100, f"{ms2:.1f} ms")
 
 
 @scenario("Frame rate with effects running")
 def s_fps(c):
     start_duel(c)
-    for code in ["KeyQ", "KeyU"]:
-        press(c, code)
+    hit(1)
+    hit(2)
     fps = c.display.evaluate("""() => new Promise((resolve) => {
         let n = 0; const t0 = performance.now();
         function f(ts) { n++; if (ts - t0 < 2000) requestAnimationFrame(f); else resolve(n * 1000 / (ts - t0)); }
@@ -580,7 +763,7 @@ def watch(page, label):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shots", help="folder for screenshots")
-    ap.add_argument("--only", nargs="*", help="run only these scenario functions, e.g. s_false_start (uses fast settings)")
+    ap.add_argument("--only", nargs="*", help="run only these scenario functions, e.g. s_unplug (uses fast settings)")
     args = ap.parse_args()
     if args.shots:
         Path(args.shots).mkdir(parents=True, exist_ok=True)
@@ -617,6 +800,7 @@ def main():
             c.ref2.goto(f"{BASE}/ref/2?k={key}")
             c.ref1.wait_for_selector(".link[data-state='open']")
             c.ref2.wait_for_selector(".link[data-state='open']")
+            wait_board("connected", 5)
             c.display.bring_to_front()
             shot(c, c.display, "idle")
             shot(c, c.ref1, "ref_idle")
@@ -631,9 +815,10 @@ def main():
             s_normal(c)  # with the real defaults: 60 s fuel, 3 s countdown, 10 s result
 
             api("/api/settings", {**api("/api/settings"), **FAST})
-            for fn in [s_false_start, s_cooldown, s_shields_down, s_out_of_fuel, s_tie, s_dock_cooldown, s_undo,
-                       s_phone_test_hit, s_manual_finish, s_reset, s_solo, s_refresh, s_phone_reconnect, s_focus, s_fallback,
-                       s_arabic, s_live_score, s_connect_page, s_auto_reload, s_reset_scores, s_test_buttons,
+            for fn in [s_false_start_reset, s_cooldown, s_shields_down, s_out_of_fuel, s_tie, s_finish_cooldown, s_undo,
+                       s_undo_finish, s_phone_test_hit, s_manual_finish, s_reset, s_solo, s_refresh, s_phone_reconnect,
+                       s_serial_lines, s_unplug, s_heartbeat, s_hello_midrace, s_fallback, s_keyboard_sim,
+                       s_live_score, s_connect_page, s_admin, s_auto_reload, s_reset_scores, s_test_buttons,
                        s_result_time, s_latency, s_fps]:
                 fn(c)
 

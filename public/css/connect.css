@@ -48,6 +48,12 @@ footer { text-align: center; max-width: 68ch; }
   font-weight: 700;
   text-decoration: none;
 }
+/* The Arduino Uno */
+.board-state { margin: 0 0 10px; display: flex; justify-content: center; align-items: center; gap: 10px; font-size: 17px; font-weight: 700; color: var(--alarm); }
+.board-state .led { width: 12px; height: 12px; border-radius: 50%; background: currentColor; }
+.board-state[data-status="connected"] { color: var(--dock); }
+.board-state[data-status="searching"] { color: var(--dim); }
+
 .display-state { margin: 0 0 14px; display: flex; justify-content: center; align-items: center; gap: 10px; font-size: 17px; font-weight: 700; color: var(--dim); }
 .display-state .led { width: 12px; height: 12px; border-radius: 50%; background: var(--dim); }
 .display-state[data-on="true"] { color: var(--dock); }

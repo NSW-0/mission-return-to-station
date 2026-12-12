@@ -30,16 +30,19 @@ body.display {
 
 /* ------------------------------------------------------------------ halves */
 
+/* --split is Player 1's share of the width, set every frame by display.js from the
+   canvas: 0.5 in a duel, 1 or 0 in a solo race (the racing side fills the screen). */
 .half {
   position: absolute;
   top: 0;
   bottom: 0;
   width: 50%;
   z-index: 1;
+  overflow: hidden;
   --pc: var(--p1);
 }
-#half1 { left: 0; }
-#half2 { right: 0; --pc: var(--p2); }
+#half1 { left: 0; width: calc(var(--split, 0.5) * 100%); }
+#half2 { right: 0; width: calc((1 - var(--split, 0.5)) * 100%); --pc: var(--p2); }
 
 /* Dark bands at the top and bottom keep the names and gauges readable over the
    bright accretion disk. */
@@ -125,19 +128,21 @@ body.display {
 }
 @keyframes winner { from { opacity: 0.55; } to { opacity: 1; } }
 
-/* Lobby info: ready state, start pad, referee phone */
+/* Lobby info: ready state, referee phone */
 .lobby-info { display: none; }
 #stage:is([data-phase="idle"], [data-phase="arming"]) .lobby-info,
 .half.sitting-out .lobby-info { display: block; }
 .idle-status { margin: 0 0 0.5cqw; font-size: 2.4cqw; font-weight: 700; }
 .idle-status[data-tone="good"] { color: var(--dock); }
-.pad, .ref { margin: 0.25cqw 0 0; font-size: 1.15cqw; color: var(--dim); }
-.pad.on, .ref.on { color: var(--dock); }
+.ref { margin: 0.25cqw 0 0; font-size: 1.15cqw; color: var(--dim); }
+.ref.on { color: var(--dock); }
 .ref:not(.on) { color: var(--p2); }
-.half.sitting-out .pad, .half.sitting-out .ref { display: none; }
+.half.sitting-out .ref { display: none; }
 
-/* Gauges at the bottom of each half */
-.gauges { display: none; }
+/* Gauges at the bottom of each half. They keep their duel size in a solo race,
+   on the player's own side. */
+.gauges { display: none; width: min(100%, 44.8cqw); }
+#half2 .gauges { margin-left: auto; }
 #stage:is([data-phase="countdown"], [data-phase="racing"], [data-phase="result"]) .half:not(.sitting-out) .gauges { display: block; }
 
 .top-row {
@@ -151,10 +156,12 @@ body.display {
 .status[data-tone="good"] { color: var(--dock); }
 .status[data-tone="bad"] { color: var(--alarm); }
 
-.score { margin: 0; display: flex; flex-direction: column; align-items: flex-end; line-height: 1; }
-#half2 .score { align-items: flex-start; }
-.score-num { font-size: 3.2cqw; font-weight: 700; color: var(--pc); font-variant-numeric: tabular-nums; }
-.score-label { font-size: 1cqw; color: var(--dim); margin-top: 0.3cqw; }
+/* Score and hits sit together in the bottom row, below the fuel timer, never above it. */
+.tally { display: flex; align-items: baseline; gap: 1.8cqw; }
+#half2 .tally { flex-direction: row-reverse; }
+.score { margin: 0; display: flex; align-items: baseline; gap: 0.5cqw; line-height: 1; }
+.score-num { font-size: 2.6cqw; font-weight: 700; color: var(--pc); font-variant-numeric: tabular-nums; }
+.score-label { font-size: 1.5cqw; color: var(--dim); }
 .score.final .score-num { color: var(--dock); }
 .score.zero .score-num { color: var(--dim); }
 
@@ -340,21 +347,13 @@ body.display {
 
 .waiting { margin: 1cqw 0 0; text-align: center; font-size: 1.5cqw; font-weight: 700; }
 
-/* ------------------------------------------------------------------ overlays */
+/* The Arduino Uno: a small status line under "Waiting for players". */
+.board-state { margin: 0.6cqw 0 0; display: flex; justify-content: center; align-items: center; gap: 0.5cqw; font-size: 0.95cqw; color: var(--alarm); }
+.board-state .led { width: 0.7cqw; height: 0.7cqw; border-radius: 50%; background: currentColor; flex: none; }
+.board-state[data-status="connected"] { color: var(--dock); }
+.board-state[data-status="searching"] { color: var(--dim); }
 
-#focusOverlay {
-  position: absolute;
-  inset: 0;
-  z-index: 20;
-  background: rgba(176, 10, 40, 0.95);
-  display: grid;
-  place-items: center;
-  text-align: center;
-  padding: 6cqw;
-  cursor: pointer;
-}
-#focusOverlay[hidden] { display: none; }
-#focusOverlay .big { margin: 0; font-size: 4.2cqw; line-height: 1.15; font-weight: 700; }
+/* ------------------------------------------------------------------ overlays */
 
 #serverOverlay {
   position: absolute;
@@ -428,23 +427,6 @@ body.display {
     radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.55) 100%);
 }
 
-/* Corner brackets framing each player's side, in the player's colour. */
-.half-inner::before,
-.half-inner::after {
-  content: '';
-  position: absolute;
-  width: 3.2cqw;
-  height: 3.2cqw;
-  border: 0.22cqw solid var(--pc);
-  opacity: 0.75;
-  filter: drop-shadow(0 0 0.5cqw var(--pc));
-  pointer-events: none;
-}
-#half1 .half-inner::before { top: 1cqw; left: 1cqw; border-right: 0; border-bottom: 0; }
-#half1 .half-inner::after { bottom: 1cqw; left: 1cqw; border-right: 0; border-top: 0; }
-#half2 .half-inner::before { top: 1cqw; right: 1cqw; border-left: 0; border-bottom: 0; }
-#half2 .half-inner::after { bottom: 1cqw; right: 1cqw; border-left: 0; border-top: 0; }
-
 /* Glow */
 #title h1 { text-shadow: 0 0 1.4cqw rgba(120, 170, 255, 0.55), 0 0.1cqw 0.6cqw rgba(0, 0, 0, 0.9); }
 #title .tagline { text-shadow: 0 0 1cqw rgba(255, 120, 60, 0.7); }
@@ -513,3 +495,71 @@ body.display {
 .score.final .score-num { text-shadow: var(--outline), 0 0 1.4cqw rgba(125, 255, 178, 0.6); }
 .status[data-tone="good"] { text-shadow: var(--outline), 0 0 1.2cqw rgba(125, 255, 178, 0.55); }
 .status[data-tone="bad"] { text-shadow: var(--outline), 0 0 1.2cqw rgba(255, 77, 106, 0.6); }
+
+/* ==================================================================
+   Cockpit theme: the projector is the canopy of the ship. Cold ice-blue
+   instruments (the frame, the targeting ring in scene.js, the panels) against
+   the hot orange of the black hole. Player colours still mark each side.
+   ================================================================== */
+
+#stage {
+  --hud: #4FD8FF;
+  --hud-soft: rgba(79, 216, 255, 0.3);
+  --glass: rgba(3, 12, 28, 0.86);
+  background: #030a18;
+}
+body.display { background: #01040c; }
+
+/* Canopy glass: faint cool scanlines and a dark edge, under the text. */
+#stage::after {
+  background:
+    repeating-linear-gradient(to bottom, rgba(0, 8, 20, 0.22) 0 1px, transparent 1px 3px),
+    radial-gradient(ellipse at center, transparent 58%, rgba(0, 4, 14, 0.6) 100%);
+}
+
+#hud {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+  fill: none;
+  stroke: var(--hud);
+  will-change: transform; /* its own layer: painted once, not with every canvas frame */
+}
+#hud * { vector-effect: non-scaling-stroke; }
+#hud .glow { stroke-width: 9; opacity: 0.12; }
+#hud .frame { stroke-width: 1.5; opacity: 0.55; }
+#hud .bar { fill: var(--hud); stroke: none; opacity: 0.85; }
+#hud .corner { stroke-width: 3; opacity: 0.9; }
+#hud .ruler line { stroke-width: 7; stroke-dasharray: 1.5 20; opacity: 0.45; }
+#hud .ruler.major line { stroke-width: 15; stroke-dasharray: 1.5 108.5; opacity: 0.7; }
+#hud .pips line { stroke-width: 5; stroke-dasharray: 10 6; opacity: 0.6; }
+
+#title h1 { text-shadow: 0 0 1.4cqw rgba(79, 216, 255, 0.6), 0 0.1cqw 0.6cqw rgba(0, 0, 0, 0.9); }
+#countdown .num { text-shadow: 0 0 3cqw rgba(79, 216, 255, 0.6), 0 0 1cqw rgba(0, 0, 0, 0.9); }
+
+/* Fuel bar: an instrument strip with an ice-blue edge. */
+.bar { border-color: var(--hud-soft); }
+
+/* Panels are cockpit glass: square, ice-blue edge and corner brackets. */
+#lobby {
+  background: linear-gradient(to bottom, rgba(79, 216, 255, 0.07), transparent 4cqw), var(--glass);
+  border-color: var(--hud-soft);
+  border-radius: 0;
+  box-shadow: 0 0 2.5cqw rgba(79, 216, 255, 0.1), inset 0 0 3cqw rgba(0, 0, 0, 0.6);
+}
+#lobby::before, #lobby::after { border-color: var(--hud); filter: drop-shadow(0 0 0.5cqw var(--hud)); }
+.lb-title { text-shadow: 0 0 1.2cqw rgba(79, 216, 255, 0.5); }
+#leaderboard thead th { background: rgb(3, 12, 28); border-bottom-color: var(--hud-soft); }
+#leaderboard td { border-bottom-color: rgba(79, 216, 255, 0.1); }
+#fact { border-top-color: var(--hud-soft); }
+.lb-scroll { scrollbar-color: var(--hud-soft) transparent; }
+.lb-scroll::-webkit-scrollbar-thumb { background: var(--hud-soft); }
+
+#notice { border-radius: 0; }
+#debug { border-color: var(--hud-soft); border-radius: 0; }
+
+/* Solo race: the side sitting out folds away, so hide its text while it goes. */
+.half.sitting-out .half-inner { opacity: 0; transition: opacity 300ms; }

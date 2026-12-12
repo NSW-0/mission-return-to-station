@@ -1,4 +1,6 @@
 // Rule tests for the race state machine, with a fake clock. Run: npm test
+// Hits come in as the hit key code (KeyQ, KeyU), exactly as the Uno's "P1 HIT" /
+// "P2 HIT" lines arrive through server/serial.js. Runs end with the referee's Finish.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -30,6 +32,11 @@ function solo(g, id) {
   assert.equal(g.game.startSolo(id), true);
 }
 
+/** The referee taps Finish now. */
+function finish(g, id) {
+  return g.game.manualFinish(id, 0);
+}
+
 function startDuel(g, clock, names = ['Amal', 'Badr']) {
   g.game.setName(1, names[0]);
   g.game.setName(2, names[1]);
@@ -40,7 +47,7 @@ function startDuel(g, clock, names = ['Amal', 'Badr']) {
   assert.equal(g.s().phase, 'racing');
 }
 
-test('normal race: both ready, countdown, P1 docks first and wins; leaderboard updates', () => {
+test('normal race: both ready, countdown, both referees tap Finish, P1 wins; leaderboard updates', () => {
   const g = setup();
   g.game.setName(1, 'Amal');
   g.game.setReady(1, true);
@@ -55,11 +62,11 @@ test('normal race: both ready, countdown, P1 docks first and wins; leaderboard u
   g.clock.tick(1);
   assert.equal(g.s().phase, 'racing');
   g.clock.tick(20000);
-  g.game.key('KeyW');
+  finish(g, 1);
   assert.equal(g.s().players[1].status, 'docked');
   assert.equal(g.s().players[1].timeMs, 20000);
   g.clock.tick(5000);
-  g.game.key('KeyI');
+  finish(g, 2);
   const s = g.s();
   assert.equal(s.phase, 'result');
   assert.equal(s.result.winner, 1);
@@ -81,33 +88,16 @@ test('both fuel timers start on the same GO tick', () => {
   assert.equal(s.players[1].lastedMs, s.players[2].lastedMs);
 });
 
-test('false start: KeyR during countdown cancels and returns to arming with a notice', () => {
+test('no pads: the old pad and dock keys do nothing, and a false start is the referee\'s Reset', () => {
   const g = setup();
-  g.game.setName(1, 'Amal');
-  g.game.setReady(1, true);
-  g.game.setReady(2, true);
+  g.game.bothReady();
   g.clock.tick(1500);
-  g.game.key('KeyR');
-  const s = g.s();
-  assert.equal(s.phase, 'arming');
-  assert.equal(s.notice.kind, 'falseStart');
-  assert.equal(s.notice.name, 'Amal');
-  assert.equal(s.players[1].ready, false);
-  assert.equal(s.players[2].ready, false);
-  g.clock.tick(5000);
-  assert.equal(g.s().phase, 'arming', 'does not start by itself');
-  assert.equal(g.s().notice, null, 'notice clears');
-});
-
-test('KeyP false start for player 2 too, and KeyR/KeyP while racing are harmless', () => {
-  const g = setup();
-  g.game.bothReady();
-  g.game.key('KeyP');
-  assert.equal(g.s().notice.player, 2);
-  g.game.bothReady();
-  g.clock.tick(3000);
-  g.game.key('KeyR');
-  assert.equal(g.s().phase, 'racing');
+  for (const code of ['KeyW', 'KeyE', 'KeyR', 'KeyI', 'KeyO', 'KeyP']) assert.equal(g.game.key(code), 'not mapped');
+  assert.equal(g.s().phase, 'countdown', 'nothing cancels the countdown by itself');
+  assert.equal('notice' in g.s(), false);
+  g.game.reset(); // the referee saw a player start early
+  assert.equal(g.s().phase, 'idle');
+  assert.equal(g.store.races().length, 0);
 });
 
 test('cooldown: three hits within 500 ms remove only one shield', () => {
@@ -162,21 +152,21 @@ test('both fail at the same time: more shields wins, else tie', () => {
   assert.equal(h.store.leaderboard().length, 0, 'failed runs never go on the leaderboard');
 });
 
-test('a dock during a cooldown still counts', () => {
+test('a finish during a cooldown still counts', () => {
   const g = setup();
   startDuel(g, g.clock);
   g.game.key('KeyQ');
   g.clock.tick(100);
-  g.game.key('KeyW');
+  finish(g, 1);
   assert.equal(g.s().players[1].status, 'docked');
   assert.equal(g.s().players[1].shields, 2);
 });
 
-test('a dock after shields down is ignored', () => {
+test('a finish after shields down is refused', () => {
   const g = setup();
   startDuel(g, g.clock);
   for (let i = 0; i < 3; i++) { g.game.key('KeyQ'); g.clock.tick(1001); }
-  g.game.key('KeyW');
+  assert.equal(finish(g, 1), false);
   assert.equal(g.s().players[1].status, 'shieldsDown');
 });
 
@@ -196,8 +186,8 @@ test('undo on the result screen updates the saved shields', () => {
   startDuel(g, g.clock);
   g.game.key('KeyQ');
   g.clock.tick(1000);
-  g.game.key('KeyW');
-  g.game.key('KeyI');
+  finish(g, 1);
+  finish(g, 2);
   assert.equal(g.s().phase, 'result');
   assert.equal(g.store.leaderboard().find((e) => e.player === 1).shieldsLeft, 2);
   g.game.undoHit(1);
@@ -217,7 +207,7 @@ test('undo of a false "shields down" hit puts the player back in the race', () =
   assert.equal(g.s().players[1].status, 'racing');
   assert.equal(g.store.races().length, 0, 'reopened race is not double-counted');
   g.clock.tick(1000);
-  g.game.key('KeyW');
+  finish(g, 1);
   assert.equal(g.s().phase, 'result');
   assert.equal(g.store.leaderboard()[0].shieldsLeft, 1);
 });
@@ -245,10 +235,60 @@ test('manual finish just after fuel ran out still counts if the press began befo
   assert.equal(g.store.leaderboard().length, 1);
 });
 
+test('undo finish: a mistaken Finish puts the player back in the race, hits count again', () => {
+  const g = setup();
+  startDuel(g, g.clock);
+  g.clock.tick(5000);
+  finish(g, 1);
+  assert.equal(g.s().players[1].status, 'docked');
+  assert.equal(g.game.undoFinish(2), false, 'only a finished player can be undone');
+  assert.equal(g.game.undoFinish(1), true);
+  const p = g.s().players[1];
+  assert.equal(p.status, 'racing');
+  assert.equal(p.timeMs, null);
+  assert.equal(p.doneAt, null);
+  assert.ok(g.events.some((e) => e.kind === 'undoFinish' && e.player === 1));
+  g.game.key('KeyQ');
+  assert.equal(g.s().players[1].shields, 2, 'hits count again');
+  g.clock.tick(5000);
+  finish(g, 1);
+  assert.equal(g.s().players[1].timeMs, 10000, 'the real finish time is the second tap');
+});
+
+test('undo finish on the result screen reopens the race and removes its saved record', () => {
+  const g = setup();
+  solo(g, 1);
+  g.clock.tick(3000 + 8000);
+  finish(g, 1); // tapped by mistake: the solo race ends at once
+  assert.equal(g.s().phase, 'result');
+  assert.equal(g.store.races().length, 1);
+  assert.equal(g.store.leaderboard().length, 1);
+  assert.equal(g.game.undoFinish(1), true);
+  assert.equal(g.s().phase, 'racing');
+  assert.equal(g.s().result, null);
+  assert.equal(g.store.races().length, 0);
+  assert.equal(g.store.leaderboard().length, 0);
+  g.clock.tick(4000);
+  finish(g, 1);
+  assert.equal(g.s().phase, 'result');
+  assert.equal(g.store.races().length, 1, 'saved once, not twice');
+  assert.equal(g.store.leaderboard()[0].timeMs, 12000);
+});
+
+test('undo finish is refused once the fuel has run out', () => {
+  const g = setup();
+  solo(g, 1);
+  g.clock.tick(3000 + 59000);
+  finish(g, 1);
+  g.clock.tick(1500); // fuel would have run out at 60 s
+  assert.equal(g.game.undoFinish(1), false);
+  assert.equal(g.s().players[1].status, 'docked');
+});
+
 test('reset mid-race saves nothing', () => {
   const g = setup();
   startDuel(g, g.clock);
-  g.game.key('KeyW');
+  finish(g, 1);
   g.game.reset();
   assert.equal(g.s().phase, 'idle');
   assert.equal(g.store.races().length, 0);
@@ -275,19 +315,18 @@ test('finish is a quick tap: the finish time is the moment of the tap', () => {
   assert.equal(g.s().players[1].timeMs, 12345);
 });
 
-test('solo mode: one player races alone and P2 keys are ignored', () => {
+test('solo mode: one player races alone and P2 hits are ignored', () => {
   const g = setup();
   g.game.setName(1, 'Sara');
   solo(g, 1);
   assert.equal(g.s().mode, 'solo');
   assert.equal(g.s().players[2].active, false);
-  g.game.key('KeyP'); // the empty board must not cause a false start
   assert.equal(g.s().phase, 'countdown');
   g.clock.tick(3000);
   g.game.key('KeyU');
   assert.equal(g.s().players[2].hits, 0);
   g.clock.tick(12345);
-  g.game.key('KeyW');
+  finish(g, 1);
   const s = g.s();
   assert.equal(s.phase, 'result');
   assert.equal(s.result.outcome, 'soloDocked');
@@ -297,8 +336,8 @@ test('solo mode: one player races alone and P2 keys are ignored', () => {
 test('result screen returns to idle after 10 s and clears names, keeping one typed meanwhile', () => {
   const g = setup();
   startDuel(g, g.clock);
-  g.game.key('KeyW');
-  g.game.key('KeyI');
+  finish(g, 1);
+  finish(g, 2);
   g.clock.tick(2000);
   g.game.setName(2, 'Next');
   g.clock.tick(8000);
@@ -308,15 +347,15 @@ test('result screen returns to idle after 10 s and clears names, keeping one typ
   assert.equal(s.players[2].name, 'Next');
 });
 
-test('leaderboard: docked only, highest score first, top 10, survives restart', () => {
+test('leaderboard: finished runs only, highest score first, top 10, survives restart', () => {
   const g = setup();
-  // run i docks after 10 + i seconds; run 0 also takes a hit
+  // run i finishes after 10 + i seconds; run 0 also takes a hit
   for (let i = 0; i < 12; i++) {
     solo(g, 1);
     g.clock.tick(3000);
     if (i === 0) g.game.key('KeyQ');
     g.clock.tick(10000 + i * 1000);
-    g.game.key('KeyW');
+    finish(g, 1);
     g.clock.tick(10000);
   }
   const lb = g.store.leaderboard();
@@ -337,7 +376,7 @@ test('score = seconds of fuel left × 10 + shields × 100, and 0 for a failed ru
   g.clock.tick(3000);
   g.game.key('KeyQ');
   g.clock.tick(34200 - 0);
-  g.game.key('KeyW');
+  finish(g, 1);
   const p = g.s().players[1];
   assert.equal(p.timeMs, 34200);
   assert.equal(p.score, 258 + 200); // 25.8 s left, 2 shields
@@ -355,9 +394,9 @@ test('duel: the higher score wins even if it docked later', () => {
   const g = setup();
   startDuel(g, g.clock);
   for (let i = 0; i < 2; i++) { g.game.key('KeyQ'); g.clock.tick(1001); } // P1 loses 2 shields
-  g.game.key('KeyW'); // P1 docks at ~2 s with 1 shield: 580 + 100 = 680
+  finish(g, 1); // P1 finishes at ~2 s with 1 shield: 580 + 100 = 680
   g.clock.tick(3000);
-  g.game.key('KeyI'); // P2 docks at ~5 s with 3 shields: 550 + 300 = 850
+  finish(g, 2); // P2 finishes at ~5 s with 3 shields: 550 + 300 = 850
   const s = g.s();
   assert.equal(s.result.winner, 2);
   assert.equal(s.result.outcome, 'score');
@@ -374,9 +413,24 @@ test('unmapped keys and Arabic-layout events are judged by code only', () => {
 });
 
 test('settings reject a key map that reuses a key or a laptop fallback key', () => {
-  assert.throws(() => normalize({ keys: { p1: { hit: 'KeyW' } } }), /used twice/);
+  assert.throws(() => normalize({ keys: { p1: { hit: 'KeyU' } } }), /used twice/);
   assert.throws(() => normalize({ keys: { p1: { hit: 'KeyF' } } }), /reserved/);
   assert.equal(normalize({ fuelSeconds: 'abc' }).fuelSeconds, 60);
+});
+
+test('settings: old pad keys and the false start time are dropped; serial port and keyboard simulation', () => {
+  const old = normalize({
+    falseStartSeconds: 4,
+    keys: { p1: { hit: 'KeyQ', dock: 'KeyW', padOn: 'KeyE', padOff: 'KeyR' }, p2: { hit: 'KeyU', dock: 'KeyI', padOn: 'KeyO', padOff: 'KeyP' } },
+  });
+  assert.deepEqual(old.keys, { p1: { hit: 'KeyQ' }, p2: { hit: 'KeyU' } });
+  assert.equal('falseStartSeconds' in old, false);
+  assert.equal(old.serialPort, 'auto');
+  assert.equal(old.keyboardSimulation, true);
+  assert.equal(normalize({ serialPort: ' COM5 ' }).serialPort, 'COM5');
+  assert.equal(normalize({ serialPort: '/dev/ttyACM0' }).serialPort, '/dev/ttyACM0');
+  assert.equal(normalize({ serialPort: 'COM5; rm -rf' }).serialPort, 'auto');
+  assert.equal(normalize({ keyboardSimulation: false }).keyboardSimulation, false);
 });
 
 test('CSV export escapes names that look like formulas', () => {
@@ -384,7 +438,7 @@ test('CSV export escapes names that look like formulas', () => {
   g.game.setName(1, '=HYPERLINK("x")');
   solo(g, 1);
   g.clock.tick(3000);
-  g.game.key('KeyW');
+  finish(g, 1);
   const csv = g.store.toCsv();
   assert.match(csv, /"'=HYPERLINK\(""x""\)"/);
 });

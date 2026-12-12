@@ -1,4 +1,5 @@
-// The flying scene behind the HUD: one canvas, two halves.
+// The flying scene behind the HUD: one canvas, two halves (or one full-screen
+// flight in a solo race).
 // Theme: escape the black hole. Each half has a black hole at its outer edge that
 // grows as the fuel runs down; docking means escaping (it shrinks away) and running
 // out of fuel means being swallowed. Player 2's half is drawn as a mirror image of
@@ -6,6 +7,7 @@
 // The website cannot know where the loop is on the wire, so nothing here pretends
 // to show progress along the track: the ship stays near the middle of its half and
 // drifts gently while stars and debris stream past, back into the black hole.
+// Cockpit HUD: a targeting ring around the ship shows its shields (one arc each).
 
 import { shipStateFor } from './assets.js';
 
@@ -20,8 +22,18 @@ const IMPACT_APPROACH_MS = 90;
 // The bright ring's radius as a fraction of the black hole picture's width
 // (see tools/prepare_blackhole.py).
 const RING_FRACTION = 0.25;
+// Cockpit instruments: cold ice blue. The black hole keeps its hot orange.
+const HUD = [79, 216, 255];
+const RED = [255, 77, 106];
+const GREEN = [125, 255, 178];
+// How long the solo screen takes to open out to full width (and back).
+const SPLIT_RATE = 4;
 
 function rand(a, b) { return a + Math.random() * (b - a); }
+
+function mixRgb(a, b, k) {
+  return a.map((v, i) => Math.round(v + (b[i] - v) * k));
+}
 
 function hexToRgb(hex) {
   const n = parseInt(hex.slice(1), 16);
@@ -65,6 +77,16 @@ export class Scene {
     this.t = 0;
     this.state = null;
     this.clock = () => performance.now(); // replaced by the server clock (display.js)
+    // Share of the width that Player 1's flight gets: 0.5 in a duel, 1 or 0 in a solo
+    // race (the racing player fills the screen). Eased, so the screen opens out.
+    this.split = 0.5;
+  }
+
+  /** Where the split should be for the current race. */
+  splitTarget() {
+    const s = this.state;
+    if (!s || s.mode !== 'solo' || !s.soloPlayer || s.phase === 'idle' || s.phase === 'arming') return 0.5;
+    return s.soloPlayer === 1 ? 1 : 0;
   }
 
   setAssets(assets) { this.assets = assets; }
@@ -75,6 +97,7 @@ export class Scene {
   }
 
   resize(cssW, cssH) {
+    this.reticleCache = null;
     const dpr = window.devicePixelRatio || 1;
     // Cap the pixel count so a 4K screen does not drop below 60 fps.
     const scale = Math.min(dpr, Math.sqrt(2400000 / Math.max(1, cssW * cssH)));
@@ -128,29 +151,44 @@ export class Scene {
 
   // ---------------------------------------------------------------- drawing
 
-  backgroundFor(id, hw) {
+  /**
+   * The deep-space backdrop for one player, made once at full screen width; a half
+   * uses the part it needs, so the solo screen can open out without redrawing it.
+   */
+  backgroundFor(id) {
     if (!this.bgCache) this.bgCache = {};
     if (this.bgCache[id]) return this.bgCache[id];
+    const W = this.w;
+    const H = this.h;
     const c = document.createElement('canvas');
-    c.width = hw;
-    c.height = this.h;
+    c.width = W;
+    c.height = H;
     const g = c.getContext('2d');
-    g.fillStyle = '#060818';
-    g.fillRect(0, 0, hw, this.h);
+    g.fillStyle = '#030a18';
+    g.fillRect(0, 0, W, H);
     const [r, gg, b] = hexToRgb(this.colors[`p${id}`]);
-    // Two soft nebula clouds in the player's colour, very faint.
-    for (const [x, y, rad, a] of [[0.15, 0.25, 0.7, 0.09], [0.85, 0.85, 0.6, 0.06]]) {
-      const grad = g.createRadialGradient(hw * x, this.h * y, 0, hw * x, this.h * y, this.h * rad);
-      grad.addColorStop(0, `rgba(${r},${gg},${b},${a})`);
-      grad.addColorStop(1, `rgba(${r},${gg},${b},0)`);
+    const [hr, hg, hb] = HUD;
+    // Soft clouds: the player's colour, and the cockpit's ice blue.
+    for (const [x, y, rad, a, col] of [[0.1, 0.22, 0.7, 0.08, [r, gg, b]], [0.42, 0.9, 0.65, 0.07, [hr, hg, hb]], [0.8, 0.2, 0.5, 0.05, [hr, hg, hb]]]) {
+      const grad = g.createRadialGradient(W * x, H * y, 0, W * x, H * y, H * rad);
+      grad.addColorStop(0, `rgba(${col[0]},${col[1]},${col[2]},${a})`);
+      grad.addColorStop(1, `rgba(${col[0]},${col[1]},${col[2]},0)`);
       g.fillStyle = grad;
-      g.fillRect(0, 0, hw, this.h);
+      g.fillRect(0, 0, W, H);
     }
-    const vignette = g.createRadialGradient(hw / 2, this.h / 2, this.h * 0.3, hw / 2, this.h / 2, this.h);
-    vignette.addColorStop(0, 'rgba(4,6,20,0)');
-    vignette.addColorStop(1, 'rgba(2,3,10,0.85)');
+    // A faint navigation grid on the canopy glass.
+    g.strokeStyle = `rgba(${hr},${hg},${hb},0.045)`;
+    g.lineWidth = Math.max(1, H / 900);
+    const step = H / 12;
+    g.beginPath();
+    for (let x = step / 2; x < W; x += step) { g.moveTo(x, 0); g.lineTo(x, H); }
+    for (let y = step / 2; y < H; y += step) { g.moveTo(0, y); g.lineTo(W, y); }
+    g.stroke();
+    const vignette = g.createRadialGradient(W / 4, H / 2, H * 0.3, W / 4, H / 2, H * 1.1);
+    vignette.addColorStop(0, 'rgba(2,6,16,0)');
+    vignette.addColorStop(1, 'rgba(1,3,10,0.85)');
     g.fillStyle = vignette;
-    g.fillRect(0, 0, hw, this.h);
+    g.fillRect(0, 0, W, H);
     this.bgCache[id] = c;
     return c;
   }
@@ -172,10 +210,16 @@ export class Scene {
     const dt = Math.min(dtMs, 50) / 1000;
     this.t += dtMs;
     const g = this.g;
-    const hw = Math.floor(this.w / 2);
+    const target = this.splitTarget();
+    this.split += (target - this.split) * Math.min(1, dt * SPLIT_RATE);
+    if (Math.abs(target - this.split) < 0.002) this.split = target;
+    const w1 = Math.round(this.w * this.split);
+    const widths = { 1: w1, 2: this.w - w1 };
     for (const id of [1, 2]) {
       const half = this.halves[id];
-      const x0 = id === 1 ? 0 : this.w - hw;
+      const hw = widths[id];
+      if (hw < 2) continue; // the side sitting out a solo race is folded away
+      const x0 = id === 1 ? 0 : w1;
       g.save();
       g.beginPath();
       g.rect(x0, 0, hw, this.h);
@@ -190,9 +234,11 @@ export class Scene {
       this.drawHalf(g, half, hw, dt);
       g.restore();
     }
-    // Centre seam: a thin bright line between the two flights.
-    g.fillStyle = 'rgba(238,242,255,0.18)';
-    g.fillRect(Math.floor(this.w / 2) - 1, 0, 2, this.h);
+    // Centre seam between the two flights: a thin ice-blue line.
+    if (w1 > 1 && w1 < this.w - 1) {
+      g.fillStyle = `rgba(${HUD[0]},${HUD[1]},${HUD[2]},0.3)`;
+      g.fillRect(w1 - 1, 0, 2, this.h);
+    }
   }
 
   drawHalf(g, half, hw, dt) {
@@ -211,7 +257,7 @@ export class Scene {
       g.drawImage(bg, half.bgX, (H - bh) / 2, bw, bh);
       g.drawImage(bg, half.bgX + bw, (H - bh) / 2, bw, bh);
     } else {
-      g.drawImage(this.backgroundFor(half.player, hw), 0, 0);
+      g.drawImage(this.backgroundFor(half.player), 0, 0, hw, H, 0, 0, hw, H);
     }
 
     // the black hole behind the ship, growing with the race clock
@@ -267,7 +313,10 @@ export class Scene {
   }
 
   /** Ring radius in px the black hole should have right now. */
-  holeTarget(half, hw) {
+  holeTarget(half, hwFull) {
+    // In a solo race the half is the whole screen: keep the black hole the size it
+    // has in a duel (it still grows to swallow the screen when the fuel runs out).
+    const hw = Math.min(hwFull, this.h * 0.9);
     const p = half.view;
     const s = this.state;
     if (!p || !s) return hw * 0.26;
@@ -415,6 +464,139 @@ export class Scene {
     g.drawImage(sprite, -size / 2, -size / 2, size, size);
     g.restore();
     half.shipPos = { x, y, size };
+    if (p && p.active !== false) this.drawReticle(g, half, x, y, size, alpha);
+  }
+
+  /**
+   * The cockpit's targeting ring around the ship. Its arcs are the shields: one arc
+   * per shield, lit while the shield holds and dark red once lost. It flashes red on
+   * a hit and turns green on docking. A slow tick ring turns around it.
+   * The ring is drawn once into a cached picture and only turned and placed each
+   * frame, which keeps the display at full frame rate.
+   */
+  drawReticle(g, half, x, y, size, alpha) {
+    const p = half.view;
+    const H = this.h;
+    const lobby = half.phase === 'idle' || half.phase === 'arming';
+    const t = this.t / 1000;
+    const sinceFlash = this.t - half.flashAt;
+    const hitK = half.flashColor === '255,77,106' && sinceFlash < 600 ? 1 - sinceFlash / 600 : 0;
+    const tone = p.status === 'docked' ? 'docked' : p.status === 'shieldsDown' ? 'down' : 'ok';
+    const hitQ = Math.round(hitK * 5) / 5; // a few flash steps, so the cache stays small
+    const sizeB = Math.max(12, Math.round(size / 8) * 8);
+    const n = Math.max(1, p.maxShields || 3);
+    const shields = Math.max(0, Math.min(n, p.shields));
+    const arcs = this.reticleSprite(`a|${sizeB}|${shields}|${n}|${tone}|${hitQ}`, sizeB, (c, R) => this.paintShieldArcs(c, R, shields, n, tone, hitQ));
+    const ticks = this.reticleSprite(`t|${sizeB}|${tone}|${hitQ}`, sizeB, (c, R) => this.paintTicks(c, R, tone, hitQ));
+    const k = size / sizeB;
+
+    g.save();
+    g.globalAlpha = alpha * (lobby ? 0.5 : 1);
+    g.globalCompositeOperation = 'lighter';
+    g.translate(x, y);
+    g.scale(k, k);
+    g.save();
+    g.rotate(Math.sin(t * 0.25) * 0.04); // the shield arcs sway a little
+    g.drawImage(arcs, -arcs.width / 2, -arcs.height / 2);
+    g.restore();
+    g.rotate(t * 0.12); // the tick ring turns slowly
+    g.drawImage(ticks, -ticks.width / 2, -ticks.height / 2);
+    g.restore();
+  }
+
+  /** A cached square picture for the ring at one size; draw(ctx, R) paints it around the centre. */
+  reticleSprite(key, sizeB, draw) {
+    if (!this.reticleCache) this.reticleCache = new Map();
+    let c = this.reticleCache.get(key);
+    if (c) return c;
+    if (this.reticleCache.size > 60) this.reticleCache.clear();
+    const R = sizeB * 0.5;
+    const extent = R * 1.1 + this.h * 0.06; // the sight marks are the outermost part
+    c = document.createElement('canvas');
+    c.width = c.height = Math.ceil(extent * 2);
+    const g = c.getContext('2d');
+    g.translate(c.width / 2, c.height / 2);
+    g.globalCompositeOperation = 'lighter';
+    g.lineCap = 'butt';
+    draw(g, R);
+    this.reticleCache.set(key, c);
+    return c;
+  }
+
+  reticleColor(tone, hitQ) {
+    const base = tone === 'docked' ? GREEN : tone === 'down' ? RED : HUD;
+    return mixRgb(base, RED, hitQ);
+  }
+
+  /** The shield arcs, the dashed inner ring and the four sight marks. */
+  paintShieldArcs(g, R, shields, n, tone, hitQ) {
+    const H = this.h;
+    const lw = H * 0.0042;
+    const lit = this.reticleColor(tone, hitQ);
+    const base = this.reticleColor(tone, 0);
+    const arc = (r, a0, a1, rgb, a, width) => {
+      // a wide faint stroke under a thin bright one reads as a glow, without shadowBlur
+      g.strokeStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a * 0.22})`;
+      g.lineWidth = width * 3.2;
+      g.beginPath();
+      g.arc(0, 0, r, a0, a1);
+      g.stroke();
+      g.strokeStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
+      g.lineWidth = width;
+      g.beginPath();
+      g.arc(0, 0, r, a0, a1);
+      g.stroke();
+    };
+
+    // shields: one arc each, starting at the top
+    const gap = 0.22;
+    const span = (Math.PI * 2) / n;
+    const start = -Math.PI / 2 + gap / 2;
+    for (let i = 0; i < n; i++) {
+      const on = i < shields;
+      const a0 = start + i * span;
+      arc(R, a0, a0 + span - gap, on ? lit : RED, on ? 0.85 : 0.22, lw * (on ? 1.4 : 1));
+    }
+
+    // a thin inner ring, in dashes
+    g.setLineDash([H * 0.012, H * 0.01]);
+    arc(R * 0.9, 0, Math.PI * 2, base, 0.22, lw * 0.6);
+    g.setLineDash([]);
+
+    // four sight marks just outside the tick ring
+    const R3 = R * 1.1 + H * 0.026;
+    g.strokeStyle = `rgba(${lit[0]},${lit[1]},${lit[2]},0.7)`;
+    g.lineWidth = lw;
+    g.beginPath();
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2;
+      const c = Math.cos(a);
+      const s = Math.sin(a);
+      g.moveTo(c * R3, s * R3);
+      g.lineTo(c * (R3 + H * 0.022), s * (R3 + H * 0.022));
+    }
+    g.stroke();
+  }
+
+  /** The outer tick ring; every sixth tick is long. */
+  paintTicks(g, R, tone, hitQ) {
+    const H = this.h;
+    const lw = H * 0.0042;
+    const [r, gg, b] = this.reticleColor(tone, hitQ);
+    const R2 = R * 1.1;
+    const ticks = 72;
+    g.strokeStyle = `rgba(${r},${gg},${b},0.45)`;
+    g.lineWidth = Math.max(1, lw * 0.55);
+    g.beginPath();
+    for (let i = 0; i < ticks; i++) {
+      const a = (i / ticks) * Math.PI * 2;
+      const len = i % 6 === 0 ? H * 0.016 : H * 0.006;
+      const c = Math.cos(a);
+      const s = Math.sin(a);
+      g.moveTo(c * R2, s * R2);
+      g.lineTo(c * (R2 + len), s * (R2 + len));
+    }
+    g.stroke();
   }
 
   drawImpacts(g, half, cx, cy, H) {

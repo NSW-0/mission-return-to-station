@@ -1,8 +1,9 @@
-// Display page: receives the Pro Micro key presses, forwards them to the server,
-// and draws the split-screen race from the server's state.
+// Display page: draws the split-screen race from the server's state. The Arduino
+// Uno talks to the server directly over USB serial; this page only forwards the
+// keyboard simulation (Q, U), the F2 test buttons and the laptop fallback keys.
 
 import { connect } from './link.js';
-import { text, put, seconds, scoreFor } from './strings.js';
+import { text, put, seconds, scoreFor, boardStatusKey, boardLostMidRace } from './strings.js';
 import { loadAssets } from './assets.js';
 import { Scene } from './scene.js';
 import { sounds, unlockAudio } from './audio.js';
@@ -19,6 +20,7 @@ let loadingAssets = false;
 let state = null;
 let leaderboard = [];
 let clients = [];
+let board = null;
 let lastLeaderboardJson = '';
 let freshRaceId = null;
 let scrollToFresh = false; // see revealFreshRow()
@@ -26,6 +28,7 @@ let lastCountdownNum = null;
 let factIndex = 0;
 let linkOpen = false;
 let fps = 0;
+let lastSplit = '';
 
 // ------------------------------------------------------------------ build the two halves
 
@@ -43,7 +46,6 @@ for (const id of [1, 2]) {
     vScore: $('.v-score', sec),
     vDetail: $('.v-detail', sec),
     idleStatus: $('.idle-status', sec),
-    pad: $('.pad', sec),
     ref: $('.ref', sec),
     status: $('.status', sec),
     score: $('.score', sec),
@@ -71,7 +73,6 @@ put($('#leaderboard .c-time'), 'colTime');
 put($('#leaderboard .c-shields'), 'colShields');
 put($('.lb-empty'), 'leaderboardEmpty');
 put($('.waiting'), 'waitingPlayers');
-put($('#focusOverlay .big'), 'focusLost');
 put($('#serverOverlay p'), 'serverLost');
 put($('.fact-label'), 'spaceFact');
 
@@ -97,6 +98,7 @@ const link = connect({
     state = msg.state;
     leaderboard = msg.leaderboard;
     clients = msg.clients;
+    board = msg.board || null;
     if (state.phase === 'result' && state.raceId) freshRaceId = state.raceId;
     if (scene) scene.update(state);
     render();
@@ -115,8 +117,8 @@ const link = connect({
         if (scene) scene.pulse(e.player, '125,255,178');
         break;
       case 'go': sounds.go(); break;
-      case 'falseStart': sounds.falseStart(); break;
       case 'undo':
+      case 'undoFinish':
         sounds.undo(e.player);
         if (scene) scene.pulse(e.player, '125,255,178');
         break;
@@ -150,7 +152,7 @@ async function maybeLoadAssets() {
   render();
 }
 
-// ------------------------------------------------------------------ keyboard (the Pro Micro is a keyboard)
+// ------------------------------------------------------------------ keyboard (simulation and laptop keys)
 
 window.addEventListener('keydown', (e) => {
   unlockAudio();
@@ -161,6 +163,8 @@ window.addEventListener('keydown', (e) => {
   if (code === 'Enter' || code === 'NumpadEnter') { e.preventDefault(); link.send({ t: 'fallback', action: 'bothReady' }); return; }
   if (code === 'Backspace') { e.preventDefault(); link.send({ t: 'fallback', action: 'reset' }); return; }
   if (!code) return;
+  // Keyboard simulation: the server counts Q and U as hits only when the setting is on.
+  if (config && !config.keyboardSimulation) return;
   e.preventDefault();
   link.send({ t: 'key', code });
 }, { capture: true });
@@ -172,8 +176,7 @@ function toggleFullscreen() {
   else document.documentElement.requestFullscreen().catch(() => {});
 }
 
-// Test buttons in the F2 panel: they send exactly what the Pro Micro would send.
-const TEST_ACTIONS = [['hit', 'Hit'], ['dock', 'Dock'], ['padOn', 'On pad'], ['padOff', 'Off pad']];
+// Test buttons in the F2 panel: a hit for that player, the same as the Uno's "P1 HIT" / "P2 HIT".
 function buildTestPad() {
   if (!config) return;
   for (const id of [1, 2]) {
@@ -182,22 +185,20 @@ function buildTestPad() {
     const label = document.createElement('b');
     label.textContent = `P${id}`;
     row.append(label);
-    for (const [action, name] of TEST_ACTIONS) {
-      const code = config.keys[`p${id}`][action];
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = action;
-      btn.dataset.code = code;
-      const kbd = document.createElement('kbd');
-      kbd.textContent = code.replace(/^Key/, '');
-      btn.append(name, kbd);
-      btn.addEventListener('click', () => {
-        unlockAudio();
-        link.send({ t: 'key', code });
-        btn.blur(); // keep Enter/Backspace for the game, not this button
-      });
-      row.append(btn);
-    }
+    const code = config.keys[`p${id}`].hit;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'hit';
+    btn.dataset.code = code;
+    const kbd = document.createElement('kbd');
+    kbd.textContent = config.keyboardSimulation ? code.replace(/^Key/, '') : '';
+    btn.append('Hit', kbd);
+    btn.addEventListener('click', () => {
+      unlockAudio();
+      link.send({ t: 'testHit', player: id });
+      btn.blur(); // keep Enter/Backspace for the game, not this button
+    });
+    row.append(btn);
   }
 }
 
@@ -206,19 +207,6 @@ function toggleDebug() {
   d.hidden = !d.hidden;
   if (!d.hidden) renderDebug();
 }
-
-// ------------------------------------------------------------------ focus warning
-
-const focusOverlay = $('#focusOverlay');
-function checkFocus() {
-  focusOverlay.hidden = document.hasFocus();
-}
-window.addEventListener('blur', checkFocus);
-window.addEventListener('focus', checkFocus);
-document.addEventListener('visibilitychange', checkFocus);
-setInterval(checkFocus, 400);
-focusOverlay.addEventListener('click', () => { window.focus(); unlockAudio(); checkFocus(); });
-checkFocus();
 
 // ------------------------------------------------------------------ rendering the HUD from state
 
@@ -255,8 +243,6 @@ function render() {
     setText(h.status, text(st.key, st.vars), st.tone);
     if (lobby) setText(h.idleStatus, text(p.ready ? 'statusReady' : 'statusWaiting'), p.ready ? 'good' : '');
     else if (p.status === 'sittingOut') setText(h.idleStatus, text('statusSittingOut'));
-    setText(h.pad, text(p.onPad ? 'loopOnPad' : 'loopOffPad'));
-    h.pad.classList.toggle('on', p.onPad);
     setText(h.ref, text(refs.has(id) ? 'refOnline' : 'refOffline'));
     h.ref.classList.toggle('on', refs.has(id));
 
@@ -292,13 +278,19 @@ function render() {
     if (res && p.active) renderVerdict(h, p, res, isWinner);
   }
 
-  // notice (false start)
+  // The Uno dropped out during a race: warn, but the race keeps running.
   const notice = $('#notice');
-  if (state.notice && state.notice.kind === 'falseStart') {
-    setText($('.msg', notice), text('falseStart', { name: state.notice.name }));
-    setText($('.help', notice), text('falseStartHelp'));
+  if (boardLostMidRace(board, state.phase)) {
+    setText($('.msg', notice), text('boardLost'));
+    setText($('.help', notice), `${text(boardStatusKey(board.status))}. ${text('boardLostHelp')}`);
     notice.classList.add('show');
   } else notice.classList.remove('show');
+
+  // Board status on the idle screen.
+  const bs = $('.board-state');
+  const status = board ? board.status : 'searching';
+  if (bs.dataset.status !== status) bs.dataset.status = status;
+  setText($('.label', bs), text(boardStatusKey(status)));
 
   renderLeaderboard();
   if (lobby) revealFreshRow();
@@ -316,7 +308,7 @@ function renderVerdict(h, p, res, isWinner) {
   setText(h.vMain, text(main, st.vars));
   setText(h.vScore, p.status === 'docked' ? text('points', { points: p.score }) : '');
   const detail = main === st.key ? '' : text(st.key, st.vars);
-  setText(h.vDetail, `${detail}${p.manualFinish ? ` (${text('manualFinishTag')})` : ''}`);
+  setText(h.vDetail, detail);
 }
 
 function renderLeaderboard() {
@@ -476,7 +468,16 @@ let fpsAt = performance.now();
 function loop(ts) {
   const dt = ts - lastFrame;
   lastFrame = ts;
-  if (scene) scene.frame(dt);
+  if (scene) {
+    scene.frame(dt);
+    // The page halves follow the canvas: in a solo race the racing side opens out
+    // to the full screen and the other side folds away.
+    const split = scene.split.toFixed(4);
+    if (split !== lastSplit) {
+      lastSplit = split;
+      stage.style.setProperty('--split', split);
+    }
+  }
   tickHud();
   frames += 1;
   if (ts - fpsAt >= 1000) {
@@ -501,19 +502,27 @@ function renderDebug() {
   const now = link.serverNow();
   const lines = [];
   lines.push(`phase ${state.phase}   mode ${state.mode}${state.soloPlayer ? ` (P${state.soloPlayer})` : ''}   race ${state.raceId || '-'}`);
-  lines.push(`fps ${fps}   window focused ${document.hasFocus() ? 'yes' : 'NO'}   server link ${linkOpen ? 'open' : 'DOWN'}`);
+  lines.push(`fps ${fps}   server link ${linkOpen ? 'open' : 'DOWN'}   keyboard simulation ${config && config.keyboardSimulation ? 'on (Q, U)' : 'off'}`);
   if (state.goAt != null) lines.push(`race clock ${seconds(now - state.goAt, 2)} s`);
   lines.push('');
   for (const id of [1, 2]) {
     const p = state.players[id];
-    lines.push(`P${id} ${p.displayName}: ${p.status}  shields ${p.shields}/${p.maxShields}  hits ${p.hits}  ignored ${p.ignoredHits}  cooldown ${p.inCooldown ? 'yes' : 'no'}  on pad ${p.onPad ? 'yes' : 'no'}${p.timeMs != null ? `  time ${seconds(p.timeMs, 2)} s  score ${p.score}` : ''}`);
+    lines.push(`P${id} ${p.displayName}: ${p.status}  shields ${p.shields}/${p.maxShields}  hits ${p.hits}  ignored ${p.ignoredHits}  cooldown ${p.inCooldown ? 'yes' : 'no'}${p.timeMs != null ? `  time ${seconds(p.timeMs, 2)} s  score ${p.score}` : ''}`);
   }
   lines.push('');
   lines.push('Connected:');
   for (const c of clients) lines.push(`  ${c.role}${c.player ? ` ${c.player}` : ''}  ${c.ip}`);
   if (!clients.some((c) => c.role === 'ref')) lines.push('  (no referee phones)');
   lines.push('');
-  lines.push('Last keys received (newest first):');
-  for (const k of state.keyLog || []) lines.push(`  ${k.code.padEnd(10)} ${seconds(now - k.at, 1).padStart(6)} s ago  ${k.effect}`);
+  if (board) {
+    lines.push(`Board (Arduino Uno): ${text(boardStatusKey(board.status))}${board.port ? `  on ${board.port}` : ''}${board.detail && board.detail !== board.port ? `  (${board.detail})` : ''}${board.mock ? '  [pretend Uno: --mock-serial]' : ''}`);
+    lines.push(`  lines ${board.lines}   unknown lines ${board.unknownCount}   last line ${board.lastLineAt ? `${seconds(now - board.lastLineAt, 1)} s ago` : '-'}`);
+    lines.push('Last board lines (newest first):');
+    for (const l of board.log || []) lines.push(`  ${l.line.padEnd(18)} ${seconds(now - l.at, 1).padStart(6)} s ago  ${l.kind}`);
+    if (!(board.log || []).length) lines.push('  (none yet)');
+    lines.push('');
+  }
+  lines.push('Last hit inputs (newest first):');
+  for (const k of state.keyLog || []) lines.push(`  ${k.code.padEnd(16)} ${seconds(now - k.at, 1).padStart(6)} s ago  ${k.effect}`);
   $('#debugText').textContent = lines.join('\n');
 }

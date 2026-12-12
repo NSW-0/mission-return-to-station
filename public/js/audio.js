@@ -89,9 +89,5 @@ export const sounds = {
     tone({ freq: 330, to: 220, type: 'square', dur: 0.35, vol: 0.18, player });
     tone({ freq: 220, to: 110, type: 'square', start: 0.32, dur: 0.6, vol: 0.18, player });
   },
-  falseStart() {
-    tone({ freq: 200, type: 'square', dur: 0.18, vol: 0.25 });
-    tone({ freq: 200, type: 'square', start: 0.24, dur: 0.18, vol: 0.25 });
-  },
   undo(player) { tone({ freq: 440, to: 660, type: 'sine', dur: 0.18, vol: 0.2, player }); },
 };

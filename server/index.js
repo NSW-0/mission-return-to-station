@@ -2,8 +2,9 @@
 /**
  * Mission: Return to Station: one command starts the game server.
  *   npm start           (or: node server/index.js)
- * Options: --no-open   do not open the display page in the browser
- * Env:     PORT, MRS_CONFIG (settings file), MRS_DATA (results file), MRS_NO_OPEN=1
+ * Options: --no-open       do not open the display page in the browser
+ *          --mock-serial   use a pretend Arduino Uno instead of the real serial port (for tests)
+ * Env:     PORT, MRS_CONFIG (settings file), MRS_DATA (results file), MRS_NO_OPEN=1, MRS_MOCK_SERIAL=1
  */
 const fs = require('fs');
 const path = require('path');
@@ -18,6 +19,7 @@ const { Config } = require('./config');
 const { Store } = require('./store');
 const { Game } = require('./game');
 const { listAddresses, pickHost, isLocalAddress } = require('./net');
+const { BoardLink, MockDriver, realDriver } = require('./serial');
 
 const ROOT = path.resolve(__dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -37,6 +39,19 @@ const store = new Store(DATA_PATH);
 const game = new Game({ getConfig: () => config.get(), store });
 const refKey = loadRefKey();
 const port = Number(process.env.PORT) || config.get().port;
+
+// The Arduino Uno on USB serial. Its "P1 HIT" / "P2 HIT" lines go through the same
+// hit input as the keyboard simulation (game.key with the player's hit key).
+const mockSerial = process.argv.includes('--mock-serial') || process.env.MRS_MOCK_SERIAL === '1';
+const mock = mockSerial ? new MockDriver() : null;
+const board = new BoardLink({
+  driver: mock || realDriver(),
+  getPortSetting: () => (mock ? 'auto' : config.get().serialPort),
+  raceRunning: () => ['countdown', 'racing'].includes(game.state.phase),
+  now: () => game.now(),
+  mock: mockSerial,
+});
+board.on('hit', (player, line) => game.key(config.get().keys[`p${player}`].hit, line));
 
 function loadRefKey() {
   try {
@@ -134,7 +149,23 @@ app.post('/api/leaderboard/clear', localOnly, (req, res) => {
   broadcastState();
   res.json({ ok: true });
 });
-app.get('/api/state', localOnly, (req, res) => res.json({ state: game.snapshot(), clients: clientSummary() }));
+app.get('/api/state', localOnly, (req, res) => res.json({ state: game.snapshot(), clients: clientSummary(), board: board.snapshot() }));
+app.get('/api/serial-ports', localOnly, async (req, res) => {
+  try {
+    res.json({ ports: await board.listPorts(), board: board.snapshot(), installed: Boolean(board.driver) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+// Only with --mock-serial: tests feed the pretend Uno raw chunks or unplug it.
+if (mock) {
+  app.post('/api/mock-serial', localOnly, (req, res) => {
+    const body = req.body || {};
+    if (typeof body.data === 'string') mock.send(body.data);
+    else if (!mock.action(body.action)) return res.status(400).json({ ok: false, error: 'unknown action' });
+    res.json({ ok: true });
+  });
+}
 app.get('/api/races', localOnly, (req, res) => res.json({ races: store.races(), leaderboard: store.leaderboard() }));
 app.get('/api/export.csv', localOnly, (req, res) => {
   const stamp = new Date().toISOString().slice(0, 10);
@@ -168,13 +199,13 @@ function publicConfig() {
     fuelSeconds: c.fuelSeconds, shields: c.shields, hitCooldownMs: c.hitCooldownMs,
     countdownSeconds: c.countdownSeconds, resultSeconds: c.resultSeconds,
     pointsPerSecond: c.pointsPerSecond, pointsPerShield: c.pointsPerShield,
-    refTestButtons: c.refTestButtons,
+    refTestButtons: c.refTestButtons, keyboardSimulation: c.keyboardSimulation,
     colors: c.colors, keys: c.keys, facts: c.facts,
   };
 }
 
 function stateMessage() {
-  return { t: 'state', state: game.snapshot(), leaderboard: store.leaderboard(), clients: clientSummary() };
+  return { t: 'state', state: game.snapshot(), leaderboard: store.leaderboard(), clients: clientSummary(), board: board.snapshot() };
 }
 
 function broadcastState() {
@@ -189,6 +220,11 @@ function broadcastConfig() {
 }
 
 game.on('change', broadcastState);
+board.on('status', (status) => {
+  broadcastState();
+  const names = { connected: 'Connected', notFound: 'Not found', busy: 'Port busy', noHeartbeat: 'No heartbeat for 3 s', searching: 'Looking for the board', unavailable: 'serialport package missing' };
+  console.log(`  Board: ${names[status] || status}${board.detail ? ` (${board.detail})` : ''}`);
+});
 game.on('event', (e) => {
   const msg = JSON.stringify({ t: 'event', ...e, at: game.now() });
   for (const c of clients) if (c.role && c.ws.readyState === 1) c.ws.send(msg);
@@ -241,9 +277,14 @@ function handle(client, msg) {
   if (msg.t === 'ping') return send(client, { t: 'pong', id: msg.id, now: game.now() });
   if (!client.role) return;
 
-  // The display page forwards the Pro Micro's key presses and the laptop fallback keys.
+  // The display page forwards the keyboard simulation (Q, U), the F2 test buttons
+  // and the laptop fallback keys.
   if (client.role === 'display') {
-    if (msg.t === 'key' && typeof msg.code === 'string') return void game.key(msg.code.slice(0, 32));
+    if (msg.t === 'key' && typeof msg.code === 'string') {
+      if (config.get().keyboardSimulation) game.key(msg.code.slice(0, 32));
+      return;
+    }
+    if (msg.t === 'testHit' && (msg.player === 1 || msg.player === 2)) return void game.key(config.get().keys[`p${msg.player}`].hit, `F2 test P${msg.player}`);
     if (msg.t === 'fallback' && msg.action === 'bothReady') return void game.bothReady();
     if (msg.t === 'fallback' && msg.action === 'reset') return void game.reset();
     return;
@@ -258,10 +299,11 @@ function handle(client, msg) {
       case 'solo': return void game.startSolo(id);
       case 'undo': return void game.undoHit(id);
       case 'manualFinish': return void game.manualFinish(id, msg.heldMs);
+      case 'undoFinish': return void game.undoFinish(id);
       case 'reset': return void game.reset();
       // Test hit: the same as the loop touching this player's wire. Only when enabled on /admin.
       case 'testHit':
-        if (config.get().refTestButtons) game.key(config.get().keys[`p${id}`].hit);
+        if (config.get().refTestButtons) game.key(config.get().keys[`p${id}`].hit, `phone test P${id}`);
         return;
       default:
     }
@@ -336,6 +378,9 @@ server.listen(port, () => {
   console.log(`  Admin (this laptop only):                         ${u.admin}`);
   const others = listAddresses().filter((a) => a.address !== u.host);
   if (others.length) console.log(`\n  Other addresses on this laptop: ${others.map((a) => `${a.address} (${a.name})`).join(', ')}`);
+  if (mockSerial) console.log('\n  Using a pretend Arduino Uno (--mock-serial). The real serial port is not used.');
+  else if (!board.driver) console.log('\n  ! The serialport package is missing, so the Arduino Uno cannot be read. Run: npm install');
+  board.start();
   console.log('\n  Leave this window open. Press Ctrl+C to stop.\n');
   const noOpen = process.argv.includes('--no-open') || process.env.MRS_NO_OPEN === '1';
   if (!noOpen) {

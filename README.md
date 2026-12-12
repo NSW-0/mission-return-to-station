@@ -5,11 +5,16 @@ is a ship racing back to the space station before a growing black hole swallows 
 wire is its flight path. One laptop runs everything and shows the race on the projector.
 Two referee phones control each side. No internet is needed on the day.
 
+Each board has only the track (the wire), the hand-held loop and a buzzer. There are no
+start pads and no docking pads: the referees start each race with **Ready** on their
+phones and end each run with **Finish**.
+
 ```
- Buzz wire boards ──► Arduino Pro Micro (USB keyboard) ──► Laptop: display page ──► projector
-                                                               ▲
- Referee phone 1 ──── Wi-Fi ───────────────────────────────────┤  game server (Node.js)
- Referee phone 2 ──── Wi-Fi ───────────────────────────────────┘
+ Buzz wire boards ──► Arduino Uno ── USB cable (serial text: "P1 HIT") ──► Laptop: game server (Node.js)
+                                                                              │
+                                                     display page ◄───────────┤──► projector
+ Referee phone 1 ──── Wi-Fi ─────────────────────────────────────────────────┤
+ Referee phone 2 ──── Wi-Fi ─────────────────────────────────────────────────┘
 ```
 
 ## 1. Install (once, needs internet)
@@ -22,6 +27,9 @@ Two referee phones control each side. No internet is needed on the day.
    ```
 
 After this, the game runs with no internet. The font, QR codes and sounds are all local.
+
+A laptop set up before the Arduino Uno version needs `npm install` once more (it adds the
+`serialport` package that reads the Uno). `start.bat` does this by itself.
 
 ## 2. Start
 
@@ -108,40 +116,46 @@ choose the right one on `/admin`.
 
 | Step | What happens |
 | --- | --- |
-| Idle | Top scores, a space fact, "Waiting for players", and whether each referee phone is connected. The QR codes are on the Connect tab. |
+| Idle | Top scores, a space fact, "Waiting for players", whether each referee phone is connected, and the board status ("Board connected"). The QR codes are on the Connect tab. |
 | Referees | Type the player's name and press **Ready**. No race of any kind starts until the player is Ready. |
-| Countdown | When both are ready: 3, 2, 1, GO with beeps. Both fuel timers start exactly at GO. |
-| False start | Lifting a loop off its start pad during the countdown cancels it and shows "False start: name". Referees press Ready again. |
+| Countdown | When both are ready: 3, 2, 1, GO with beeps. Both fuel timers start exactly at GO. Players hold the loop at the start of the track. |
+| False start | The referee's call: if a player moves off early, the referee presses **Reset** and both press Ready again. Nothing is saved. |
 | Racing | 60 s of fuel and 3 shields. A touch on the wire costs a shield, then hits are ignored for 1 s. |
-| Done | A player is done when they dock, lose all shields ("Shields down") or run out of fuel ("Out of fuel"). |
-| Result | The higher score wins (see below). Docking always beats not docking. If nobody docked, the one who lasted longer wins, then the one with more shields left, otherwise "Tie: rematch". The result shows for 3 s, then the scores. |
+| Finish | When the loop reaches the end of the track, that player's referee taps **Finish**. The finish time is the moment of the tap, so tap as the loop arrives. |
+| Done | A player is done when the referee taps Finish ("Docked"), they lose all shields ("Shields down") or run out of fuel ("Out of fuel"). |
+| Result | The higher score wins (see below). Finishing always beats not finishing. If nobody finished, the one who lasted longer wins, then the one with more shields left, otherwise "Tie: rematch". The result shows for 3 s, then the scores. |
 
-**Score: a race against time.** Only a docked run scores:
+**Score: a race against time.** Only a finished run scores:
 
 ```
 score = seconds of fuel left × 10  +  shields left × 100
 ```
 
-Example: docking at 34.2 s with 2 shields leaves 25.8 s of fuel, so 258 + 200 = **458
+Example: finishing at 34.2 s with 2 shields leaves 25.8 s of fuel, so 258 + 200 = **458
 points**. One shield is worth 10 seconds, so a careful run can beat a faster, messier
-one. While racing, each half shows the score the player would get if they docked right
+one. While racing, each half shows the score the player would get if they finished right
 now, counting down with the fuel. Shields down or out of fuel scores 0. Both numbers can
 be changed on `/admin`.
 
 **Solo race.** One referee types a name, presses **Ready**, then **Start solo race**
-(it stays off until the player is Ready). The other side sits out. A docked solo run goes
-on the leaderboard. If the other referee presses Ready first, a normal two-player race
+(it stays off until the player is Ready). The other side sits out: the solo player's
+flight opens out to fill the whole screen, and folds back to two halves after the race. A
+finished solo run goes on the leaderboard. If the other referee presses Ready first, a normal two-player race
 starts instead.
 
 **Escape the black hole.** Behind each ship a black hole sits at the outer edge of the
-screen. It grows faster and faster as the fuel runs down. Docking means escaping: the
-black hole shrinks away and the station appears. Running out of fuel means being
+screen. It grows faster and faster as the fuel runs down. Finishing means docking at the
+station and escaping: the black hole shrinks away and the station appears. Running out of fuel means being
 swallowed: the ship spins and is pulled into it. Player 2's half is a mirror image of
 Player 1's, so both players see exactly the same thing.
 
+**The cockpit.** The screen is the ship's cockpit canopy: an ice-blue frame and a
+targeting ring around each ship. The ring's arcs are the shields (one arc each, dark red
+once lost); it flashes red on a hit and turns green on docking.
+
 **The ship shows the player's state.** Full shield bubble at 3 shields, a cracked bubble
 at 2, no bubble at 1, a smoking ship when shields are down, and the laurel ship when
-docked.
+finished.
 
 **Referee buttons**
 
@@ -150,9 +164,16 @@ docked.
 * **Undo hit**: gives one shield back (never above 3). Use it for a false hit, during the
   race or on the result screen. If a false hit caused "Shields down" and there is fuel
   left, the player is back in the race.
-* **Finish** (a quick tap): use when the loop clearly docked but the docking pad did not
-  register. The finish time is the moment of the tap, so tap as the loop docks.
-* **Reset** (a quick tap): ends the round at once. Nothing from it is saved.
+* **Finish** (a quick tap): the normal way every run ends. Tap the moment the loop reaches
+  the end of the track; the finish time is the moment of the tap.
+* **Undo finish**: Finish was tapped by mistake. The player is back in the race with the
+  same fuel clock, as long as there is fuel left. It also works on the result screen
+  (the race reopens and the saved result is removed).
+* **Reset** (a quick tap): ends the round at once, also for a false start. Nothing from
+  it is saved.
+* **Board disconnected** (red box): the Uno dropped out during the race. The race keeps
+  running but hits are not counted until it is back (it reconnects by itself within 2 s
+  of being plugged in). The referees decide whether to restart the round.
 
 **Laptop keys** (on the display page, if the phones lose Wi-Fi)
 
@@ -163,20 +184,27 @@ docked.
 | F | Fullscreen on or off |
 | F2 | Debug panel: test buttons, last keys received, connected phones, race state, frame rate |
 
-**Test without the boards.** With the display tab in front, the laptop keyboard does
-exactly what the Pro Micro does: **Q** = Player 1 hit, **W** = dock, **E** = loop on the
-start pad, **R** = loop off the start pad; **U I O P** are the same for Player 2. Or press
-**F2** and click the test buttons (Hit, Dock, On pad, Off pad) for each player.
+**Test without the boards.** With *Keyboard simulation* on (the default, on `/admin`)
+and the display tab in front, **Q** is a Player 1 hit and **U** a Player 2 hit, exactly
+like the Uno's `P1 HIT` and `P2 HIT`. Or press **F2** and click a player's **Hit** test
+button. The referees finish runs with **Finish** as usual. The keyboard layout does not
+matter (an Arabic layout works too).
 
-**Leaderboard ("Top scores").** Only docked runs count. Highest score first, then the
+**Leaderboard ("Top scores").** Only finished runs count. Highest score first, then the
 faster time, then more shields. The top 10 are shown.
 
 ## 5. Settings and results
 
 Open `http://localhost:3000/admin` on the laptop (it does not open on phones).
 
-* Fuel, shields, hit cooldown, countdown, result screen time, score points, colours, key
-  map, the phone address and the space facts. Changes apply from the next round.
+* Fuel, shields, hit cooldown, countdown, result screen time, score points, colours, the
+  board's serial port, keyboard simulation and its keys, the phone address and the space
+  facts. Changes apply from the next round.
+* **Board (Arduino Uno)** shows the board status (Connected, Not found, Port busy, No
+  heartbeat) and a **Serial port** picker: *Automatic* finds an Arduino or a CH340 clone.
+  If the laptop has several USB serial ports, choose the Uno's (it is the one that appears
+  when you plug it in; press *Refresh the port list*). A new port is used when no race is
+  running.
 * **Export all races to CSV** downloads every race with times, names, results and the
   time of every hit.
 * **Reset scores** empties the top scores list. The race records stay in the CSV. The
@@ -206,53 +234,65 @@ after replacing any of the source pictures.
 
 ## 6. The boards and the firmware
 
-### Wiring (Arduino Pro Micro)
+One **Arduino Uno** reads both boards. It sends one line of text per event over its USB
+cable, and the game server reads them (no keyboard, so it does not matter which window is
+in front).
+
+| Line from the Uno | Meaning |
+| --- | --- |
+| `HELLO MISSION v1` | The Uno started. Opening the port resets an Uno R3, so this arrives about 2 s after the game connects. |
+| `PING` | Heartbeat, every second. |
+| `P1 HIT` / `P2 HIT` | That player's loop touched the track. |
+
+### Wiring (Arduino Uno)
 
 | Pin | Connects to |
 | --- | --- |
 | 2 | Player 1 track (the long wire) |
-| 3 | Player 1 docking pad |
-| 4 | Player 1 start pad |
-| 5 | Player 2 track |
-| 6 | Player 2 docking pad |
-| 7 | Player 2 start pad |
+| 3 | Player 2 track |
 | 8 | Player 1 buzzer + (buzzer − to GND) |
 | 9 | Player 2 buzzer + (buzzer − to GND) |
 | GND | Both hand-held loops |
+| USB | The laptop (power and data) |
 
-The inputs use the internal pull-up resistors, so no extra resistors are needed. A
-touch pulls the pin to GND.
+The inputs use the internal pull-up resistors, so no extra resistors are needed. A touch
+pulls the pin to GND. Leave pins 0 and 1 free: the Uno uses them for the USB link. Power
+comes only from the USB cable. A buzzer drawing more than 20 mA needs a transistor (for
+example a 2N2222 with a 1 kΩ base resistor).
 
 ### Upload the firmware
 
 1. Install the **Arduino IDE**.
 2. Open `firmware/mission_control/mission_control.ino`.
-3. *Tools > Board*: **Arduino Micro** (or *SparkFun Pro Micro 5V/16MHz* if you added
-   SparkFun's boards). Pick the port under *Tools > Port*.
-4. Click **Upload**. If the upload cannot find the board, press the reset button twice
-   quickly (or briefly connect RST to GND twice) and click Upload again.
+3. *Tools > Board*: **Arduino Uno** (for an Uno R4: *Arduino UNO R4 Minima* or *UNO R4
+   WiFi*). Pick the port under *Tools > Port*.
+4. Click **Upload**. Stop the game and close the Serial Monitor first: the upload needs the
+   port.
+
+**Clone boards.** Many cheap Unos use a **CH340** USB chip. If Windows does not show a
+port for it, install the CH340 driver (search "CH340 driver" on the WCH website), then
+plug the board in again.
 
 The sketch assumes **active** buzzers (they beep on 5 V). For passive buzzers, set
 `PASSIVE_BUZZERS` to `1` at the top of the sketch.
 
-### Test a board in a text editor
+### Test a board with the Serial Monitor
 
-Before connecting the game, open **Notepad**, click inside it, and touch each part with
-the loop:
+Before starting the game:
 
-| Touch | Player 1 types | Player 2 types |
-| --- | --- | --- |
-| Track (wire) | `q` and the buzzer beeps | `u` and the buzzer beeps |
-| Docking pad | `w` | `i` |
-| Put the loop on the start pad | `e` | `o` |
-| Lift the loop off the start pad | `r` | `p` |
+1. In the Arduino IDE, open *Tools > Serial Monitor* and set it to **115200 baud**.
+2. You should see `HELLO MISSION v1`, then `PING` once a second.
+3. Touch Player 1's track with Player 1's loop: `P1 HIT` and a beep. Touch Player 2's
+   track: `P2 HIT` and a beep.
+4. Each touch should give exactly one `HIT` line. Several lines for one quick touch mean a
+   loose connection. Nothing at all means check the wire to that pin, and that the loop is
+   connected to GND.
+5. Leave both boards untouched for a minute: only `PING` lines should appear.
+6. **Close the Serial Monitor** before starting the game. Only one program can open the
+   port; while it is open, the game shows "Board port busy".
 
-Each touch should type exactly one letter. Several letters for one touch means a loose
-connection. Nothing at all means check the wire to that pin, and that the loop is
-connected to GND.
-
-The game reads the physical key, so an Arabic keyboard layout on the laptop does not
-matter. Notepad will show Arabic letters instead, and that is fine.
+Then start the game: the idle screen, the Connect tab and `/admin` should say **Board
+connected**. F2 on the display shows the last lines received.
 
 ## 7. Event-day checklist
 
@@ -267,15 +307,18 @@ the text can be read from the back of the room.
 - [ ] Double-click the **Mission Return to Station** shortcut (or run `npm start`). In the
       Connect tab, scan both QR codes with the referee phones (once for the whole event).
       Then switch to the display tab, click it and press **F**.
-- [ ] **Click the game window so it is in front.** The Pro Micro types into whatever
-      window is in front. If the display shows a red screen, click it.
-- [ ] Do the Notepad test on both boards if anything was moved.
-- [ ] On `/admin`, untick *Test hit button on referee phones* and save.
+- [ ] Arduino IDE Serial Monitor **closed**. The idle screen says **Board connected**
+      (if not, see the table below, or choose the port on `/admin`).
+- [ ] Do the Serial Monitor test on both boards if anything was moved (then close it).
+- [ ] On `/admin`, untick *Test hit button on referee phones* and save. You can also
+      untick *Keyboard simulation* so a stray key press cannot count as a hit.
+- [ ] Referees know the routine: **Ready** to start, **Finish** the moment the loop reaches
+      the end, **Undo finish** for a mistaken tap, **Reset** for a false start.
 - [ ] Both referee phones charged, connected (green dot), referee pages open. Set the
       phones' screen timeout to 10 minutes or more.
-- [ ] Spares: a loop, wire, tape, a **USB cable**, a flashed spare Pro Micro, and a phone
-      hotspot ready to turn on.
-- [ ] One test race before the doors open. Press Backspace before anyone docks (a reset
+- [ ] Spares: a loop, wire, tape, a **USB cable** (a data cable, not charge-only), a
+      flashed spare Uno, and a phone hotspot ready to turn on.
+- [ ] One test race before the doors open. Press Backspace before anyone finishes (a reset
       round is not saved), or press **Reset scores** on the Connect tab afterwards.
 - [ ] At the end, open `/admin` and **Export all races to CSV**.
 
@@ -283,12 +326,17 @@ the text can be read from the back of the room.
 
 | Problem | Fix |
 | --- | --- |
-| Hits do not count | The game window is not in front. Click it. Check F2: the key should appear under "Last keys received". |
+| Hits do not count | Check the board status on the idle screen or F2. F2 shows the last lines from the Uno: a touch should add `P1 HIT` or `P2 HIT`. If nothing arrives, do the Serial Monitor test. |
+| "Board not found" | Check the USB cable (some cables only charge). A clone Uno may need the CH340 driver. If the laptop has several USB serial ports, choose the Uno's on `/admin`. |
+| "Board port busy" | The Arduino Serial Monitor (or another program) has the port open. Close it; the game connects within 2 s. |
+| "Board not responding (no heartbeat)" | The port is open but no lines arrive: the wrong sketch is on the board, or it is stuck. Upload the firmware again, or unplug and plug in the USB cable. |
+| "Board disconnected" during a race | The race keeps running but hits are not counted. Plug the cable back in (it reconnects by itself); the referees decide whether to Reset and rerun. |
+| A player started early (false start) | The referee presses **Reset**, then both press Ready again. |
+| Finish was tapped by mistake | The referee presses **Undo finish**. |
 | Phone says "Reconnecting…" | Wait a few seconds. It reconnects by itself. If not, check the Wi-Fi, or press Enter on the laptop to start the race. |
 | A phone lost its page | Open it again from the browser history, or scan its code again in the Connect tab (`/connect`). |
 | Start solo race is greyed out | Press **Ready** first. |
 | A hit did not happen | The referee presses **Undo hit**. |
-| Docking pad did not register | The referee taps **Finish**. |
 | Clicked the shortcut but the game was already running | Nothing breaks: it opens the running game's Connect tab and closes. Only one copy of the game can run at a time. |
 | "Port 3000 is used by another program" | Another program has taken port 3000. Close it, or start with `set PORT=3001 && npm start`. |
 | Display shows "Lost contact with the game server" | The black server window was closed. Run `npm start` again. The race state and results are kept. |
@@ -296,22 +344,27 @@ the text can be read from the back of the room.
 ## 8. For developers
 
 ```
-server/          Node.js server: game rules (game.js), score (scoring.js), saving (store.js), settings
+server/          Node.js server: game rules (game.js), the Uno serial link (serial.js), score (scoring.js), saving (store.js), settings
 public/          display (index.html), referee (ref.html), connect (connect.html), admin (admin.html)
-firmware/        Arduino Pro Micro sketch
+firmware/        Arduino Uno sketch (serial lines: HELLO, PING, P1 HIT, P2 HIT)
 config/          settings.json
 data/            results.json and the referee key (created at run time, not in git)
 launcher/        shortcut icon and make_shortcut.ps1
 art/             source pictures (ships, black hole, icon)
-test/            game.test.js (rules) and e2e/race_e2e.py (real browser)
+test/            game.test.js (rules), serial.test.js (Uno link) and e2e/race_e2e.py (real browser)
 tools/           prepare_ship_art.py, prepare_blackhole.py, make_icon.py
 start.bat        Windows starter (installs packages on first run, then starts the game)
 ```
 
-* Rules tests (fast, no browser): `npm test`
+* Rules and serial tests (fast, no browser, no Uno): `npm test`
+* A pretend Uno for trying the game without hardware: `npm start -- --mock-serial`. It
+  sends HELLO and PING; tests send it lines and unplug it through `POST /api/mock-serial`
+  (laptop only, only in this mode), for example `{"data": "P1 HIT\r\n"}` or
+  `{"action": "unplug"}` (also `plug`, `stopPing`, `startPing`).
 * Browser tests (Playwright): `pip install playwright`, then `python -m playwright install chromium`
   (or have Edge or Chrome installed), then `python test/e2e/race_e2e.py`. The test uses
-  port 3199 and a throwaway results file, so it never touches the real leaderboard.
+  port 3199, a throwaway results file and the pretend Uno, so it never touches the real
+  leaderboard or a real board.
 
 The server owns the state and the clock (a monotonic clock, not the wall clock), so
 refreshing any page never loses a race.

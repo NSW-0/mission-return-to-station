@@ -1,10 +1,12 @@
 // Connect page (/connect, laptop only): the two referee QR codes and whether each phone is connected.
 
 import { connect } from './link.js';
+import { text, boardStatusKey } from './strings.js';
 
 const cards = { 1: document.querySelector('[data-player="1"]'), 2: document.querySelector('[data-player="2"]') };
 const displayState = document.querySelector('.display-state');
 const goButton = document.querySelector('.go');
+const boardState = document.querySelector('.board-state');
 
 // The display opens in its own tab (never in this one), so the QR codes stay available.
 // A second display would play every sound twice, so ask first if one is already open.
@@ -38,6 +40,13 @@ connect({
     }
   },
   onState(msg) {
+    if (msg.board) {
+      const b = msg.board;
+      const label = `${text(boardStatusKey(b.status))}${b.port ? ` (${b.port})` : ''}`;
+      if (boardState.dataset.status !== b.status) boardState.dataset.status = b.status;
+      const el = boardState.querySelector('.label');
+      if (el.textContent !== label) el.textContent = label;
+    }
     const displays = msg.clients.filter((c) => c.role === 'display').length;
     const showing = String(displays > 0);
     if (displayState.dataset.on !== showing) {
