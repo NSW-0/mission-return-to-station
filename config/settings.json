@@ -13,8 +13,8 @@
   "serialPort": "auto",
   "keyboardSimulation": true,
   "colors": {
-    "p1": "#4f8bff",
-    "p2": "#cb5cff"
+    "p1": "#00ff02",
+    "p2": "#800080"
   },
   "keys": {
     "p1": {
