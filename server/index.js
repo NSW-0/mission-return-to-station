@@ -138,6 +138,7 @@ app.post('/api/settings', localOnly, (req, res) => {
   try {
     const before = config.get();
     const saved = config.save(req.body);
+    game.settingsChanged(); // between races, the screens show the new fuel and shields now
     broadcastConfig();
     res.json({ ok: true, settings: saved, restartNeeded: saved.port !== before.port });
   } catch (err) {

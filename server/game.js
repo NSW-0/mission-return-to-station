@@ -50,6 +50,7 @@ class Game extends EventEmitter {
       players: {},
     };
     for (const id of PLAYER_IDS) this.state.players[id] = this.freshPlayer(id, '');
+    this.applySettingsWhileWaiting();
   }
 
   // ---------------------------------------------------------------- helpers
@@ -473,6 +474,33 @@ class Game extends EventEmitter {
       s.players[id] = p;
     }
     s.resultStartAt = null;
+    this.applySettingsWhileWaiting();
+  }
+
+  /**
+   * Between races (idle, arming) the state shows what the NEXT race will use: the
+   * current fuel, shields and scoring. Without this the screens kept showing the last
+   * race's fuel (for example 42 s after the setting was changed to 110 s) until the
+   * next countdown. A race in progress or on the result screen is never changed.
+   * Returns true if anything was updated.
+   */
+  applySettingsWhileWaiting() {
+    const s = this.state;
+    if (!['idle', 'arming'].includes(s.phase)) return false;
+    const cfg = this.getConfig();
+    s.fuelMs = cfg.fuelSeconds * 1000;
+    s.cooldownMs = cfg.hitCooldownMs;
+    s.scoring = this.currentScoring();
+    for (const id of PLAYER_IDS) {
+      s.players[id].shields = cfg.shields;
+      s.players[id].maxShields = cfg.shields;
+    }
+    return true;
+  }
+
+  /** The settings were saved on /admin: update the waiting screens at once. */
+  settingsChanged() {
+    if (this.applySettingsWhileWaiting()) this.changed();
   }
 
   // ---------------------------------------------------------------- output

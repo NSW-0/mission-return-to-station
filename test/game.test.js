@@ -442,3 +442,44 @@ test('CSV export escapes names that look like formulas', () => {
   const csv = g.store.toCsv();
   assert.match(csv, /"'=HYPERLINK\(""x""\)"/);
 });
+
+test('between races the screens show the current fuel and shields, not the last race\'s', () => {
+  let t = 1000;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mrs-'));
+  const store = new Store(path.join(dir, 'results.json'));
+  let cfg = normalize({ ...DEFAULTS, fuelSeconds: 42 });
+  const game = new Game({ getConfig: () => cfg, store, now: () => t });
+  const clock = { tick(ms) { t += ms; game.advance(); } };
+  assert.equal(game.snapshot().fuelMs, 42000, 'a fresh game shows the setting');
+
+  // A 42 s race, then back to the idle screen.
+  startDuel({ game, s: () => game.snapshot() }, clock);
+  clock.tick(10000);
+  game.reset();
+  assert.equal(game.snapshot().phase, 'idle');
+
+  // The setting is changed to 110 s and 5 shields on /admin while idle.
+  cfg = normalize({ ...DEFAULTS, fuelSeconds: 110, shields: 5 });
+  game.settingsChanged();
+  assert.equal(game.snapshot().fuelMs, 110000, 'idle screen shows the new fuel at once');
+  assert.equal(game.snapshot().players[1].maxShields, 5);
+  assert.equal(game.snapshot().players[2].shields, 5);
+
+  // Also while one referee has pressed Ready (arming).
+  game.setReady(1, true);
+  cfg = normalize({ ...DEFAULTS, fuelSeconds: 90 });
+  game.settingsChanged();
+  assert.equal(game.snapshot().phase, 'arming');
+  assert.equal(game.snapshot().fuelMs, 90000);
+  assert.equal(game.snapshot().players[1].ready, true, 'Ready is kept');
+
+  // The race itself uses it, and a change during a race does not touch that race.
+  game.setReady(2, true);
+  clock.tick(3000);
+  cfg = normalize({ ...DEFAULTS, fuelSeconds: 20 });
+  game.settingsChanged();
+  assert.equal(game.snapshot().phase, 'racing');
+  assert.equal(game.snapshot().fuelMs, 90000, 'a running race keeps its fuel');
+  clock.tick(30000);
+  assert.equal(game.snapshot().phase, 'racing', 'still racing after 30 s of a 90 s race');
+});
