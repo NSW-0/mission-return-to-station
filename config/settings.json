@@ -1,5 +1,5 @@
 {
-  "fuelSeconds": 60,
+  "fuelSeconds": 70,
   "shields": 3,
   "hitCooldownMs": 1000,
   "countdownSeconds": 3,
@@ -13,8 +13,8 @@
   "serialPort": "auto",
   "keyboardSimulation": true,
   "colors": {
-    "p1": "#00ff02",
-    "p2": "#800080"
+    "p1": "#0000ff",
+    "p2": "#a92d2d"
   },
   "keys": {
     "p1": {
