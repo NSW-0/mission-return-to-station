@@ -5,9 +5,9 @@ is a ship racing back to the space station before a growing black hole swallows 
 wire is its flight path. One laptop runs everything and shows the race on the projector.
 Two referee phones control each side. No internet is needed on the day.
 
-Each board has only the track (the wire), the hand-held loop and a buzzer. There are no
-start pads and no docking pads: the referees start each race with **Ready** on their
-phones and end each run with **Finish**.
+Each board has only the track (the wire) and the hand-held loop. There are no start pads,
+no docking pads and no buzzers: the referees start each race with **Ready** on their
+phones and end each run with **Finish**, and every sound comes from the laptop.
 
 ```
  Buzz wire boards ──► Arduino Uno ── USB cable (serial text: "P1 HIT") ──► Laptop: game server (Node.js)
@@ -157,6 +157,10 @@ once lost); it flashes red on a hit and turns green on docking.
 at 2, no bubble at 1, a smoking ship when shields are down, and the laurel ship when
 finished.
 
+**Sound.** The boards have no buzzers: every sound comes from the display tab, so the
+laptop (or the projector) must have its speakers on and turned up. Player 1's sounds lean
+to the left speaker and Player 2's to the right.
+
 **Referee buttons**
 
 * **Test hit**: the same as the loop touching the wire, for trying the game without the
@@ -250,15 +254,14 @@ in front).
 | --- | --- |
 | 2 | Player 1 track (the long wire) |
 | 3 | Player 2 track |
-| 8 | Player 1 buzzer + (buzzer − to GND) |
-| 9 | Player 2 buzzer + (buzzer − to GND) |
 | GND | Both hand-held loops |
 | USB | The laptop (power and data) |
 
 The inputs use the internal pull-up resistors, so no extra resistors are needed. A touch
 pulls the pin to GND. Leave pins 0 and 1 free: the Uno uses them for the USB link. Power
-comes only from the USB cable. A buzzer drawing more than 20 mA needs a transistor (for
-example a 2N2222 with a 1 kΩ base resistor).
+comes only from the USB cable. There are no buzzers on the boards: all sound comes from
+the laptop. The Uno's on-board **L** LED lights while either loop touches its track,
+which helps when checking the wiring.
 
 ### Upload the firmware
 
@@ -273,17 +276,14 @@ example a 2N2222 with a 1 kΩ base resistor).
 port for it, install the CH340 driver (search "CH340 driver" on the WCH website), then
 plug the board in again.
 
-The sketch assumes **active** buzzers (they beep on 5 V). For passive buzzers, set
-`PASSIVE_BUZZERS` to `1` at the top of the sketch.
-
 ### Test a board with the Serial Monitor
 
 Before starting the game:
 
 1. In the Arduino IDE, open *Tools > Serial Monitor* and set it to **115200 baud**.
 2. You should see `HELLO MISSION v1`, then `PING` once a second.
-3. Touch Player 1's track with Player 1's loop: `P1 HIT` and a beep. Touch Player 2's
-   track: `P2 HIT` and a beep.
+3. Touch Player 1's track with Player 1's loop: `P1 HIT`, and the Uno's **L** LED lights
+   while you touch. Touch Player 2's track: `P2 HIT` and the LED.
 4. Each touch should give exactly one `HIT` line. Several lines for one quick touch mean a
    loose connection. Nothing at all means check the wire to that pin, and that the loop is
    connected to GND.
@@ -298,7 +298,8 @@ connected**. F2 on the display shows the last lines received.
 
 **One week before:** run at least 5 full races with real players on the real projector.
 Note any false or missed hits and adjust the fuel time and cooldown on `/admin`. Check
-the text can be read from the back of the room.
+the text can be read from the back of the room, and that the hit sound can be heard over a
+noisy crowd (the boards have no buzzers, so the speakers are the only warning).
 
 **On the day**
 
@@ -310,6 +311,9 @@ the text can be read from the back of the room.
 - [ ] Arduino IDE Serial Monitor **closed**. The idle screen says **Board connected**
       (if not, see the table below, or choose the port on `/admin`).
 - [ ] Do the Serial Monitor test on both boards if anything was moved (then close it).
+- [ ] **Sound.** Speakers on and the Windows volume up (check the right output device if
+      the projector is on HDMI). Press **Q** and **U** on the display (or the F2 Hit
+      buttons) during the test race to hear both hit sounds.
 - [ ] On `/admin`, untick *Test hit button on referee phones* and save. You can also
       untick *Keyboard simulation* so a stray key press cannot count as a hit.
 - [ ] Referees know the routine: **Ready** to start, **Finish** the moment the loop reaches
@@ -326,6 +330,7 @@ the text can be read from the back of the room.
 
 | Problem | Fix |
 | --- | --- |
+| No sound | Click the display tab once (or press F). Then check the Windows volume and output device (HDMI to the projector, or the laptop speakers), and that the display tab is not muted (right-click the tab). |
 | Hits do not count | Check the board status on the idle screen or F2. F2 shows the last lines from the Uno: a touch should add `P1 HIT` or `P2 HIT`. If nothing arrives, do the Serial Monitor test. |
 | "Board not found" | Check the USB cable (some cables only charge). A clone Uno may need the CH340 driver. If the laptop has several USB serial ports, choose the Uno's on `/admin`. |
 | "Board port busy" | The Arduino Serial Monitor (or another program) has the port open. Close it; the game connects within 2 s. |
