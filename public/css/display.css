@@ -165,13 +165,16 @@ body.display {
 .score.final .score-num { color: var(--dock); }
 .score.zero .score-num { color: var(--dim); }
 
+/* The seconds column fits the widest time the settings allow ("600.0 s" is 3.58 em
+   of the 2.4cqw timer font, so 9cqw = 3.75 em). Too narrow, and a time over 100 s
+   wraps onto two lines and the whole gauge panel jumps up and down. */
 .fuel {
   display: grid;
-  grid-template-columns: auto 1fr 7.2cqw;
+  grid-template-columns: auto 1fr 9cqw;
   align-items: center;
   gap: 1cqw;
 }
-#half2 .fuel { grid-template-columns: 7.2cqw 1fr auto; }
+#half2 .fuel { grid-template-columns: 9cqw 1fr auto; }
 #half2 .fuel .fuel-label { order: 3; }
 #half2 .fuel .bar { order: 2; transform: scaleX(-1); }
 #half2 .fuel .fuel-sec { order: 1; text-align: left; }
@@ -194,6 +197,7 @@ body.display {
   font-size: 2.4cqw;
   font-weight: 700;
   text-align: right;
+  white-space: nowrap; /* never two lines: that would move the panel */
   font-variant-numeric: tabular-nums;
 }
 .fuel.low .fuel-sec { color: var(--alarm); }
